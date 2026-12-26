@@ -1,5 +1,5 @@
 # The C library for apps (libc3.a). One list of sources and flags, used by this repository's Makefile and by
-# SenOS (user/user.mk), which has this repository as its sdk/ submodule.
+# MeoOS (user/user.mk), which has this repository as its sdk/ submodule.
 #
 # Before including: BUILD (output directory), ARCH, CROSS, CC, OPT, the variables of arch/$(ARCH)/user.mk, and
 # SDK, the path of this repository as the including make sees it, with a slash ("sdk/"), or empty here.

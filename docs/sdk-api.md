@@ -1,27 +1,27 @@
-# `sensdk` API reference
+# `meosdk` API reference
 
-Everything an app can call, by module. The crate is `sensdk/` (version 0.1.0). Start with
+Everything an app can call, by module. The crate is `meosdk/` (version 0.1.0). Start with
 [sdk-tutorial.md](sdk-tutorial.md) if you have not written an app yet.
 
 The tables of items are generated from the `///` comments of the source: change the comment, then run
-`make docs-api` ([docs-site.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/docs-site.md#the-sdk-reference)). The rest of the page is written by hand.
+`make docs-api` ([docs-site.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/docs-site.md#the-sdk-reference)). The rest of the page is written by hand.
 
 Rules that hold everywhere:
 
 - The program is `#![no_std]` with `alloc`. There is no `std`, no threads and **no floating point** (`f32`,
   `f64`): use integers.
-- `use sensdk::prelude::*;` brings `String`, `ToString`, `Vec`, `vec!`, `format!`, `println!`, the modules
+- `use meosdk::prelude::*;` brings `String`, `ToString`, `Vec`, `vec!`, `format!`, `println!`, the modules
   `ui app fs gfx net notify random permission alarm tz clipboard process settings theme time`, and `Ui`, `Menu`, `ListItem`, `ListEvent`, `Icon`, `FILL`.
 - Functions that can fail return `Result` or `Option`. Do not `unwrap()` anything that depends on files or on
   what the user typed.
-- A panic ends only the app; the message appears on the console (`senapp log`).
+- A panic ends only the app; the message appears on the console (`meoapp log`).
 - Sizes and positions are pixels (`i32`). Colors are `u32` as `0xAARRGGBB`.
 
 Apps made with this SDK are **third-party** apps. There is no API here for capturing the screen or sending
 input to other apps, and there will not be one: those permissions (`screen`, `input`) belong to
-first-party apps signed by SenOS ([permissions.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/permissions.md#first-party-and-third-party-apps)).
+first-party apps signed by MeoOS ([permissions.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/permissions.md#first-party-and-third-party-apps)).
 
-Stability: **stable** items keep their names and meaning within one major version of `sensdk` unless this page announces a
+Stability: **stable** items keep their names and meaning within one major version of `meosdk` unless this page announces a
 change (before SDK 1 this may still happen often). Items marked **unstable** work today and may change with the toolkit; avoid them in apps you want to
 keep building. Items under **Planned** do not exist yet.
 
@@ -30,20 +30,20 @@ keep building. Items under **Planned** do not exist yet.
 ```rust
 #![no_std]
 #![no_main]
-use sensdk::prelude::*;
+use meosdk::prelude::*;
 
 fn main(args: Vec<String>) {        // args[0] is the program's name
     ui::run("Title", 320, 200, |ui| { /* widgets */ });
 }
 
-sensdk::app!(main);                 // once, at the end of src/main.rs
+meosdk::app!(main);                 // once, at the end of src/main.rs
 ```
 
 <!-- api: entry -->
 | Item | Meaning |
 |---|---|
-| `sensdk::app!(...)` | Makes `fn main(args: Vec<String>)` the entry point of the program and stores the app's manifest in it. Use it once, at the end of `src/main.rs`: `sensdk::app!(main);`<br>`args[0]` is the program's name. Returning from `main` ends the app with exit code 0. |
-| `println!(...)` | Prints a line to the terminal the app was started from (`senapp log` shows it). Same syntax as `std`'s. |
+| `meosdk::app!(...)` | Makes `fn main(args: Vec<String>)` the entry point of the program and stores the app's manifest in it. Use it once, at the end of `src/main.rs`: `meosdk::app!(main);`<br>`args[0]` is the program's name. Returning from `main` ends the app with exit code 0. |
+| `println!(...)` | Prints a line to the terminal the app was started from (`meoapp log` shows it). Same syntax as `std`'s. |
 <!-- /api -->
 
 ## `ui`: windows and widgets (stable)
@@ -133,7 +133,7 @@ All label and text arguments of widgets are `&str`.
 | `ui.popup_menu(x: i32, y: i32, items: &[&str]) -> Option<Option<usize>>` | A context menu at (x, y) inside the window (where the right click happened). An item that starts with '-' is a separator, one that starts with '!' is disabled, one that starts with '#' is a heading. '+' marks a checked item and '=' one that could be checked; a menu with either keeps a slot for the check mark in front of every label. Returns None while it is open, `Some(None)` when dismissed (click elsewhere, Esc) and `Some(Some(i))` when item `i` was chosen. Call it last in the frame while it should show. |
 <!-- /api -->
 
-`Editor` (`sensdk::editor::Editor`) for `text_area` is the next section.
+`Editor` (`meosdk::editor::Editor`) for `text_area` is the next section.
 
 ### Window
 
@@ -300,7 +300,7 @@ programs that must not be led elsewhere there are these (**experimental**, the n
 | `fs::Folder` | A folder held open: names in it are never followed out of it. For walks that delete, copy or unpack: `open`, `open_dir`, `open_file`, `create_new`, `create_dir`, `remove_file`, `remove_dir`, `rename`, `metadata`, `read_link`, `entries`. A name is one entry's: empty, `.`, `..` and names with `/` are refused. |
 | `error.is_link()` | A call that does not follow links met one. |
 
-No program can create a link yet (`symlink` is **Planned**, [links-design.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/links-design.md)).
+No program can create a link yet (`symlink` is **Planned**, [links-design.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/links-design.md)).
 
 <!-- api: fs -->
 | Item | Meaning |
@@ -316,7 +316,7 @@ No program can create a link yet (`symlink` is **Planned**, [links-design.md](ht
 | `fs::exists(path: &str) -> bool` | Is there a file or folder at this path? |
 | `fs::read(path: &str) -> Result<Vec<u8>>` | The whole file, at most 4 MB (a larger one gives an error). |
 | `fs::read_to_string(path: &str) -> Result<String>` | The whole file as text, at most 4 MB; bytes that are not UTF-8 are replaced. |
-| `fs::write(path: &str, data: &[u8]) -> Result<()>` | Creates or replaces the file. Nothing is on the disk at once: the system writes a closed file a few seconds later ([filesystem.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/filesystem.md), "Durability"), so a power cut in that time loses the change. For what must survive, use `save`. |
+| `fs::write(path: &str, data: &[u8]) -> Result<()>` | Creates or replaces the file. Nothing is on the disk at once: the system writes a closed file a few seconds later ([filesystem.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/filesystem.md), "Durability"), so a power cut in that time loses the change. For what must survive, use `save`. |
 | `fs::save(path: &str, data: &[u8]) -> Result<()>` | Like `write`, but for what the user asked to save: the file is replaced all at once, and the new content under its name is on stable storage when this returns. The file keeps its owner and mode. A temporary file is written beside it, so the folder must be writable. On an error (a full disk) the file is as it was; the one exception is an error from the wait after the rename, when the new content has the name already but may not survive a power cut. It waits for the disk twice: do not call it on every key press. |
 | `fs::Replacement` | `save` for content that comes piece by piece: `new`, `write`, `commit`. Dropped without a successful `commit`, the temporary file is removed and the target is as it was. |
 | `fs::Replacement::new(path: &str) -> Result<Replacement>` | Starts a new content for the file at `path`. |
@@ -334,7 +334,7 @@ No program can create a link yet (`symlink` is **Planned**, [links-design.md](ht
 | `fs::create_dir(path: &str) -> Result<()>` | Creates a folder. |
 | `fs::remove(path: &str) -> Result<()>` | Deletes a file or an empty folder for good. |
 | `fs::rename(from: &str, to: &str) -> Result<()>` | Renames or moves. |
-| `fs::trash(path: &str) -> Result<()>` | Moves a file, or a folder with everything in it, to the Trash, where the user can get it back ([trash.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/trash.md)). Use it for what the user asked to delete. Outside the app's data folder it needs the folder's permission. |
+| `fs::trash(path: &str) -> Result<()>` | Moves a file, or a folder with everything in it, to the Trash, where the user can get it back ([trash.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/trash.md)). Use it for what the user asked to delete. Outside the app's data folder it needs the folder's permission. |
 | `fs::join(dir: &str, name: &str) -> String` | A folder and a name as one path. |
 | `fs::parent(path: &str) -> String` | The folder a path is in. |
 | `fs::file_name(path: &str) -> &str` | The last part of a path. |
@@ -345,7 +345,7 @@ No program can create a link yet (`symlink` is **Planned**, [links-design.md](ht
 `fs::modified(path: &str) -> Result<(i64, u32)>` gives the time the content of a file last changed, as seconds
 since 1970 UTC and nanoseconds; for a folder, the time an entry was added, renamed or removed. SenFS keeps
 whole seconds, so the nanoseconds are always 0 there: two changes within one second give the same value. A file
-system that keeps no dates gives `(0, 0)`. It works through `sensdk` today, but it is **unstable**: the stability
+system that keeps no dates gives `(0, 0)`. It works through `meosdk` today, but it is **unstable**: the stability
 promise does not cover it yet. `fs::metadata` and `fs::stat` give no dates.
 
 Resources shipped in the app's `files/` directory are installed read-only at `/data/apps/<id>/<path>`.
@@ -355,7 +355,7 @@ of the user's home, `disk` for everything else.
 ## `settings`: system settings (stable)
 
 Keys are `group.name`. System keys: `ui.dark` (bool), `ui.accent` (0-6), `menubar.clock24` (bool) and the
-others in [settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/settings.md). An app may create keys of its own under its id (`my-app.size`).
+others in [settings.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/settings.md). An app may create keys of its own under its id (`my-app.size`).
 
 <!-- api: settings -->
 | Item | Meaning |
@@ -399,7 +399,7 @@ others in [settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/setti
 
 ## `net`: the network (stable names, new)
 
-Outgoing connections only. Needs the `network` permission; `UdpSocket::bind` with a port other than 0 is refused (`NetError`). Details and limits: [network.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/network.md).
+Outgoing connections only. Needs the `network` permission; `UdpSocket::bind` with a port other than 0 is refused (`NetError`). Details and limits: [network.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/network.md).
 
 <!-- api: net -->
 | Item | Meaning |
@@ -432,7 +432,7 @@ Network calls wait: do them outside the closure of `ui::run`, or with a short ti
 
 ## `notify`: notifications (stable names, new)
 
-Details: [notifications.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/notifications.md).
+Details: [notifications.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/notifications.md).
 
 <!-- api: notify -->
 | Item | Meaning |
@@ -461,7 +461,7 @@ module to explain before asking or to show a hint instead of failing.
 | Item | Meaning |
 |---|---|
 | `permission::Permission::{Documents, FullDisk, Network, Clipboard, Launch, Settings, Screen, Input, Notifications, Camera, Microphone, KeychainOthers, Downloads, Desktop, Background, NetListen, DevInstall, Jit, Windows, WindowThumbnails}` | What an app can ask for, under `permissions` in `package.conf`.<br>`Documents`: The user's Documents folder.<br>`FullDisk`: Every file the Unix permission bits allow.<br>`Clipboard`: Read the clipboard (the app with the focused window may always write to it).<br>`Launch`: Start other apps.<br>`Settings`: Change system settings.<br>`KeychainOthers`: Ask the keychain app for a secret that another app stored.<br>`Downloads`: The user's Downloads folder.<br>`Desktop`: The user's Desktop folder.<br>`Background`: Keep background tasks registered with the service manager.<br>`NetListen`: Accept incoming network connections, asked for one port at a time with `net::allow_inbound`. A third-party app can be reached from the local network only.<br>`DevInstall`: Install development builds. Restricted: only apps of the OS vendor.<br>`Jit`: Run code created while running (a just-in-time compiler). Not declared in the manifest note but with the `jit` key of package.conf, which names the programs. `status` is the app's standing; a change applies to programs started afterwards.<br>`Windows`: See which windows are open, their apps and places (`win::list`). No titles, no content.<br>`WindowThumbnails`: See small pictures of the open windows (`windows::thumbnail`). Needs `Windows` too. |
-| `permission::Status::{Allowed, Denied, NotAsked}` | Where a permission stands for an app ([sandbox-design.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/sandbox-design.md)).<br>`NotAsked`: The user has not decided yet: the first use (or `request`) shows the prompt. |
+| `permission::Status::{Allowed, Denied, NotAsked}` | Where a permission stands for an app ([sandbox-design.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/sandbox-design.md)).<br>`NotAsked`: The user has not decided yet: the first use (or `request`) shows the prompt. |
 | `permission::status(p: Permission) -> Status` | Where a permission stands for this app, without asking the user. |
 | `permission::request(p: Permission) -> bool` | Asks for a permission now: shows the system's prompt if the user has not decided yet and waits for the answer, otherwise returns the stored decision. Always `false` for a permission `package.conf` does not list. |
 | `permission::is_sandboxed() -> bool` | Is this app sandboxed? Apps made with the SDK are; system apps are not. |
@@ -473,9 +473,9 @@ module to explain before asking or to show a hint instead of failing.
 ## `alarm`: reminders (stable names, new)
 
 The system keeps the alarm and shows it as a notification under the app's name at its time, also when the app
-is not running, and after a restart. Details and limits: [alarms.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/alarms.md). Setting an alarm needs no permission;
+is not running, and after a restart. Details and limits: [alarms.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/alarms.md). Setting an alarm needs no permission;
 showing it needs `notifications`, so declare it in `package.conf`
-([alarms.md, "Permission"](https://github.com/tuanvu0995/SenOS/blob/main/docs/alarms.md#permission)).
+([alarms.md, "Permission"](https://github.com/tuanvu0995/MeoOS/blob/main/docs/alarms.md#permission)).
 
 ```rust
 let tea = alarm::Alarm::new("tea", alarm::Kind::Relative { seconds: 180 }, "Tea is ready");
@@ -506,7 +506,7 @@ user ring.
 
 ## `windows`: the windows that are open (stable names, new)
 
-For a program with the `windows` permission: a dock, a switcher. No titles and no content ([gui.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/gui.md),
+For a program with the `windows` permission: a dock, a switcher. No titles and no content ([gui.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/gui.md),
 "The list of open windows"). After the first `windows::list()`, `ui.windows_changed()` is true in the frame
 after the answer would have changed.
 
@@ -572,17 +572,17 @@ Not in the crate yet.
 
 ## Versions
 
-| `sensdk` | Change |
+| `meosdk` | Change |
 |---|---|
 | 0.1.0 | first version; added later: `app::home_dir`, `fs::write_atomic`, `net`, `notify`, `random`, `permission`. `fs::write_atomic` is now `fs::save`; `File`, `Replacement`. Changed before any release: `clipboard::get` returns `Option<String>`, `clipboard::set` and `process::launch` return `bool` |
 
 ## Incoming connections
 
-The [firewall](https://github.com/tuanvu0995/SenOS/blob/main/docs/firewall.md) refuses connections from other computers. An app that serves them declares
+The [firewall](https://github.com/tuanvu0995/MeoOS/blob/main/docs/firewall.md) refuses connections from other computers. An app that serves them declares
 `net-listen` in `package.conf` and asks for each port before it listens:
 
 ```rust
-use sensdk::net::{allow_inbound, NetError, Protocol, Scope, UdpSocket};
+use meosdk::net::{allow_inbound, NetError, Protocol, Scope, UdpSocket};
 
 let port = match allow_inbound(7000, Protocol::Udp, Scope::Lan) {
     Err(NetError::PortInUse) => allow_inbound(0, Protocol::Udp, Scope::Lan), // any free one
@@ -607,6 +607,6 @@ its socket is bound to and whether the firewall is on or off; this covers `Scope
 do not ask again in a loop. Ports below 1024, ports of system services and ports another program holds are
 refused too.
 
-**Testing with `senapp run`:** the virtual machine has no port forwarded from the host, so a listening app
+**Testing with `meoapp run`:** the virtual machine has no port forwarded from the host, so a listening app
 cannot be reached from your computer. `allow_inbound` and the user's question work there; the connection
 itself can only be tried from inside the virtual machine.

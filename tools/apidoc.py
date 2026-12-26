@@ -9,7 +9,7 @@ Only the text between `<!-- api: NAME -->` and `<!-- /api -->` is generated; the
 hand. The items and their types come from rustdoc's JSON output; signatures are copied from the source.
 
 What is listed:
-- every public item of `sensdk` itself and every item it re-exports by name;
+- every public item of `meosdk` itself and every item it re-exports by name;
 - of the modules it re-exports whole (`ui`, `gfx`, `editor`, `fs`), the items whose doc comment has a line
   `SDK: stable`, or `SDK: stable (group)` to put it in the block `module:group`;
 - nothing marked `SDK: hidden`.
@@ -24,7 +24,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "docs", "sdk-api.md")
-MANIFEST = os.path.join(ROOT, "sensdk", "Cargo.toml")
+MANIFEST = os.path.join(ROOT, "meosdk", "Cargo.toml")
 BUILD = os.path.join(ROOT, "build-docs", "rustdoc")
 
 # The nightly that writes rustdoc's JSON, which stable Rust cannot yet. Nothing else is built with it. Change
@@ -33,7 +33,7 @@ NIGHTLY = "nightly-2026-12-20"
 FORMAT = 61
 TARGET = "aarch64-unknown-none-softfloat"
 
-# Modules of the SDK that are a whole module of senkit: only tagged items are part of the promise.
+# Modules of the SDK that are a whole module of meokit: only tagged items are part of the promise.
 TAGGED = ("ui", "gfx", "editor", "fs")
 TAG_RE = re.compile(r"^SDK: (stable|hidden)(?: \(([a-z]+)\))?\s*$", re.M)
 BLOCK_RE = re.compile(r"(<!-- api: (\S+) -->\n).*?(<!-- /api -->)", re.S)
@@ -54,7 +54,7 @@ def install():
 
 
 def rustdoc_json():
-    """Runs rustdoc for sensdk and senkit; returns their JSON."""
+    """Runs rustdoc for meosdk and meokit; returns their JSON."""
     try:
         cargo, rustc, rustdoc = (rustup("which", "--toolchain", NIGHTLY, tool)
                                  for tool in ("cargo", "rustc", "rustdoc"))
@@ -67,7 +67,7 @@ def rustdoc_json():
     had_lock = os.path.exists(lock)
     out = {}
     try:
-        for crate in ("sensdk", "senkit"):
+        for crate in ("meosdk", "meokit"):
             run = subprocess.run(
                 [cargo, "rustdoc", "--manifest-path", MANIFEST, "-p", crate, "--lib", "--target", TARGET,
                  "--", "-Z", "unstable-options", "--output-format", "json"],
@@ -229,7 +229,7 @@ class Reference:
             if kind == "function":
                 self.add(block, item, prefix + self.signature(name, item))
             elif kind == "macro":
-                self.add(block, item, "%s!(...)" % ("sensdk::app" if name == "app" else name))
+                self.add(block, item, "%s!(...)" % ("meosdk::app" if name == "app" else name))
             elif kind in ("struct", "enum"):
                 self.type(block, crate, prefix + name, item, kind)
             elif kind in ("constant", "type_alias"):
@@ -280,15 +280,15 @@ class Reference:
         self.add(block, item, without_lifetimes(signature), "\n\n".join([item["docs"] or ""] + notes))
 
     def collect(self):
-        sdk = self.crates.data["sensdk"]
-        root = self.crates.get("sensdk", sdk["root"])
+        sdk = self.crates.data["meosdk"]
+        root = self.crates.get("meosdk", sdk["root"])
         for ident in root["inner"]["module"]["items"]:
-            item = self.crates.get("sensdk", ident)
+            item = self.crates.get("meosdk", ident)
             if not item or item["visibility"] != "public" or "doc(hidden)" in json.dumps(item["attrs"]):
                 continue
             kind = next(iter(item["inner"]))
             if kind == "macro":
-                self.item("entry", "sensdk", item["name"], item, False)
+                self.item("entry", "meosdk", item["name"], item, False)
             elif kind == "use":
                 self.reexport(item["inner"]["use"]["name"], item["inner"]["use"]["source"])
             elif kind == "module" and item["name"] != "prelude":
@@ -297,7 +297,7 @@ class Reference:
     def sdk_module(self, module):
         name = module["name"]
         for ident in module["inner"]["module"]["items"]:
-            item = self.crates.get("sensdk", ident)
+            item = self.crates.get("meosdk", ident)
             if not item or item["visibility"] != "public":
                 continue
             if "use" in item["inner"]:
@@ -308,7 +308,7 @@ class Reference:
                     crate, path = use["source"].split("::", 1)
                     self.item(name, crate, use["name"], self.crates.find(crate, path), False)
             else:
-                self.item(name, "sensdk", item["name"], item, False)
+                self.item(name, "meosdk", item["name"], item, False)
 
     def reexport(self, name, path):
         crate, path = path.split("::", 1)

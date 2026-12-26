@@ -42,7 +42,7 @@ struct oss_count_info { int32_t bytes, blocks, ptr; };                       /* 
 #define PCM_ENABLE_OUTPUT       0x02
 #define DSP_CAP_TRIGGER         0x1000
 
-/* c3os additions (numbers from 0x80, which OSS does not use) */
+/* MeoOS additions (numbers from 0x80, which OSS does not use) */
 struct c3_dsp_pos {
     uint64_t played;            /* frames of this stream that have reached the mixer since it was opened */
     uint64_t time_us;           /* the monotonic clock at the moment 'played' was read */

@@ -2,7 +2,7 @@
 #![no_std]
 #![no_main]
 
-use sensdk::prelude::*;
+use meosdk::prelude::*;
 
 /// The journal file: `<the app's data folder>/journal.txt`.
 fn journal_path() -> Option<String> {
@@ -80,4 +80,4 @@ fn main(_args: Vec<String>) {
     });
 }
 
-sensdk::app!(main);
+meosdk::app!(main);

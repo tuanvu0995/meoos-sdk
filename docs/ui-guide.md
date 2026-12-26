@@ -1,12 +1,12 @@
 # GUI guide (ARM64 / QEMU)
 
-c3os has a window system and a small GUI toolkit. The kernel stays in C; apps are written in Rust
-(`no_std`, in `rust/senkit`; the system apps are in `rust/c3apps`). Each app is a program of its own and runs as a user process
-([syscall-design.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/syscall-design.md)); `win_*` and `gfx_*` below come from the C library for apps
+MeoOS has a window system and a small GUI toolkit. The kernel stays in C; apps are written in Rust
+(`no_std`, in `rust/meokit`; the system apps are in `rust/c3apps`). Each app is a program of its own and runs as a user process
+([syscall-design.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/syscall-design.md)); `win_*` and `gfx_*` below come from the C library for apps
 (`user/lib`), which draws straight into window pixels shared with the display server.
 
 ```
- Rust app  ──►  c3ui toolkit (rust/senkit/src/ui.rs)  ──►  win_* / gfx_* (C, include/win.h, include/gfx.h)
+ Rust app  ──►  c3ui toolkit (rust/meokit/src/ui.rs)  ──►  win_* / gfx_* (C, include/win.h, include/gfx.h)
                                                               │
                               display server task "gui" (gui/compositor.c)
                                                               │
@@ -29,16 +29,16 @@ make SOC=qemu-virt qemu-nographic   # no window, shell only (Ctrl-A X quits)
 ```
 
 On a fresh disk the QEMU window asks for the first account; create it there and the desktop starts with the
-launcher. Lock with Super+L or Ctrl+Alt+L; see [login-lock.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/login-lock.md).
+launcher. Lock with Super+L or Ctrl+Alt+L; see [login-lock.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/login-lock.md).
 The terminal has its own login (`root`, no password); apps started there appear once somebody is signed in
 on the screen (`useradd tester` and `session login tester` do that from the terminal):
 
 ```
-root@c3os:~# launcher &       # tiles for the apps below; the "c3os" label in the top bar opens it too
-root@c3os:~# explorer &       # Files
-root@c3os:~# editor /notes.txt &
-root@c3os:~# counter &        # example
-root@c3os:~# hellogui &       # example
+root@meoos:~# launcher &       # tiles for the apps below; the "MeoOS" label in the top bar opens it too
+root@meoos:~# explorer &       # Files
+root@meoos:~# editor /notes.txt &
+root@meoos:~# counter &        # example
+root@meoos:~# hellogui &       # example
 ```
 
 The files live on a 64 MB disk image (`build/disk.img`, a virtio-blk device); delete the image to start
@@ -47,19 +47,19 @@ screen size from the display when it starts. With QEMU's ramfb the size is ours 
 default, `make SOC=qemu-virt SOC_CFLAGS="-DGUI_W=1024 -DGUI_H=768"` for another one.
 
 Mouse (a virtio tablet, so the pointer follows the host pointer), keyboard (US layout), mouse wheel,
-full text editing shortcuts ([text-input.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/text-input.md)) are supported. Windows are moved by their title bar and closed with the first (pink) button.
+full text editing shortcuts ([text-input.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/text-input.md)) are supported. Windows are moved by their title bar and closed with the first (pink) button.
 
 ## 2. Hello window in 20 lines
 
 `rust/c3apps/src/apps/hello.rs`:
 
 ```rust
-use senkit::ui;
+use meokit::ui;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub fn main(_args: Vec<String>) {
-    let mut name = String::from("c3os");
+    let mut name = String::from("MeoOS");
     let mut greeting = String::new();
     ui::run("Hello", 360, 220, |ui| {
         ui.title("Hello!");
@@ -78,7 +78,7 @@ pub fn main(_args: Vec<String>) {
 ```
 
 A new system app is a folder under `rust/c3apps/src/bin/` that edits no shared file:
-[app-layout.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/app-layout.md). The steps below are the older layout, the one `hello` uses:
+[app-layout.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/app-layout.md). The steps below are the older layout, the one `hello` uses:
 
 1. Create `rust/c3apps/src/apps/myapp.rs` with `pub fn main(args: Vec<String>)` and add `pub mod myapp;` to
    `apps/mod.rs`.
@@ -87,7 +87,7 @@ A new system app is a folder under `rust/c3apps/src/bin/` that edits no shared f
    ```rust
    #![no_std]
    #![no_main]
-   senkit::app!(c3apps::apps::myapp::main);
+   meokit::app!(c3apps::apps::myapp::main);
    ```
 3. `make` and run `myapp &`. The build puts every program of `src/bin` into the system image
    (`/system/apps/myapp`); `cat /proc/procs` shows it running with its memory use.
@@ -114,12 +114,12 @@ Consequences worth knowing:
 - Closing: the close button ends `run` unless you call `ui.intercept_close(true)`; then
   `ui.close_requested()` is true for one frame and you decide (`ui.close()`), as Editor does to ask
   about unsaved changes. Logging out, restarting and shutting down send the same request; `ui.close_reason()`
-  tells them apart and `ui.hold_close(text)` says what keeps the window open ([lifecycle.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/lifecycle.md)).
+  tells them apart and `ui.hold_close(text)` says what keeps the window open ([lifecycle.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/lifecycle.md)).
   A panic or a `kill` only removes that app and its window.
 - One instance: `ui.open_requested()` gives the argument of a second start of the app, for one frame
   (`open_requested_path()` when it names a file, `open_requested_from()` for the argument as given with the caller's folder, `open_requested_args()` for all of several arguments). Never drop unsaved work for it. An app with
   `multiple_instances` calls `ui.set_document(path)` so that a file is not opened twice
-  ([apps.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/apps.md#one-instance)).
+  ([apps.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/apps.md#one-instance)).
 - Drawing goes to a back buffer; only finished rows are copied to the window, so nothing half drawn is shown.
 - The display server draws the window's frame line over the outermost columns and the last row of the window's
   pixels. `ui.w`, `ui.h`, the pointer and `canvas()` are the area inside that line, so a window asked for as
@@ -149,7 +149,7 @@ whole frame is drawn.
 
 The text caret blinks by patching its own pixels; the app does not run for it. The back buffer is mapped
 for drawing and given back a quarter of a second after the last drawn frame: a resting window keeps one copy of its
-pixels, the one it shares with the display server. A change of theme or accent wakes every window with `WIN_EV_THEME` ([gui.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/gui.md)), so it shows at
+pixels, the one it shares with the display server. A change of theme or accent wakes every window with `WIN_EV_THEME` ([gui.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/gui.md)), so it shows at
 once; the toolkit takes its colors from the settings, never from the event, and does not treat it as input. A
 window that waits also wakes twice a second to look at the settings. The setting
 `ui.full_redraw` (true) draws and presents every whole frame, to tell a repaint bug from a drawing bug.
@@ -162,9 +162,9 @@ once (work done a piece per frame). Nothing else runs the closure without input.
 Rules for a closure: it may run once or twice for one event, so do not count runs; do not keep pixels from
 an earlier frame; pixels written directly (`row_mut`, `move_rows`) make every frame count as changed.
 
-## 4. Theme: colors and spacing (`rust/senkit/src/theme.rs`)
+## 4. Theme: colors and spacing (`rust/meokit/src/theme.rs`)
 
-The look is defined in [design-system.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/design-system.md): colors, the type faces, the spacing scale, the
+The look is defined in [design-system.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/design-system.md): colors, the type faces, the spacing scale, the
 heights and the drawing of every component in every state. `theme.rs` (also reachable as `ui::theme`) gives
 those values the names widgets and apps use. It defines nothing itself: every constant and color is an alias
 of a token in the generated `theme_tokens.rs`, which comes from `include/uitheme.h`. To change the look,
@@ -173,7 +173,7 @@ change the header, run `tools/gentheme.py` and update design-system.md.
 Apps never write a color or the size of a shared component. They use:
 
 * Colors, as functions because they follow dark mode and the accent setting (`ui.dark`, `ui.accent` in
-  [settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/settings.md)): `bg()` window body and content, `bar_bg()` toolbar, sidebar and status bar,
+  [settings.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/settings.md)): `bg()` window body and content, `bar_bg()` toolbar, sidebar and status bar,
   `ctrl()` normal button, `menu_bg()` menus, `line()` borders and a pressed control, `fg()`, `text2()`
   secondary text, `disabled_fg()`, `hover_bg()`, `scrim()` the veil under a dialog, `accent()` with
   `on_accent()` for what is written on it, `select()`, `accent_line()` thin accent lines and the focus
@@ -388,17 +388,17 @@ The toolkit has no shapes of its own. `gfx::Surface::icon12(name, x, y, color)` 
 Every widget is shown by the developer sample `uigallery` (`uigallery 2` and `uigallery 3` for its other pages).
 It is not part of the system image: `make UI_GALLERY=1` builds an image that has it.
 
-Files: `senkit::fs::{read_dir, read, read_to_string, write, create_dir, remove, rename, stat, exists, join,
+Files: `meokit::fs::{read_dir, read, read_to_string, write, create_dir, remove, rename, stat, exists, join,
 parent, file_name}`, and `fs::File` for appending, seeking and `sync()`; clipboard: `sys::clipboard_text()` / `clipboard_set(..)`; other apps: `sys::launch("editor /a.txt")`;
 console: `println!`.
 
-`Editor` (`senkit::editor`): `Editor::new()`, `set_text(..)`, `.text`, `.dirty`, `.line_numbers`,
+`Editor` (`meokit::editor`): `Editor::new()`, `set_text(..)`, `.text`, `.dirty`, `.line_numbers`,
 `line_col()`, `line_count()`, `insert(..)`, `undo()`, `redo()`, `can_undo()`, `cut()`, `copy()`, `paste()`,
 `select_all()`, `goto_line(n)`. Positions are byte offsets kept on UTF-8 character boundaries, so text in any
 language is never split inside a character. The line table is cached and only the visible lines are drawn: a
 file of about 1 MB (25 000 lines) edits without delay in QEMU.
 
-Files: `senkit::fs::{read_dir, read, read_limited, read_to_string, write, copy_file, copy_all, remove,
+Files: `meokit::fs::{read_dir, read, read_limited, read_to_string, write, copy_file, copy_all, remove,
 remove_all, create_dir, rename, stat, exists, join, parent, file_name, disk_usage}`. `read_limited` fails with
 `Error::TOO_BIG` instead of returning a truncated file. Clipboard: `sys::clipboard_text()` / `clipboard_set(..)` (text, up to 1 MB, only while the window has the focus); other
 apps: `sys::launch_args("editor", &[path])`, which quotes every argument so that a file name is never read
@@ -447,11 +447,11 @@ Limits: 4 menus besides "File", "Window" and "Help", their titles 34 characters 
 per menu, separators included, and 64 in all; a label of 39 bytes. What goes beyond is left out.
 
 Colors come from `ui::theme` (section 4); `settings::*` reads and writes any setting, see
-[settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/settings.md).
+[settings.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/settings.md).
 
 ## 9. Keyboard and text (for app authors)
 
-The full description is in [text-input.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/text-input.md). What an app author needs:
+The full description is in [text-input.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/text-input.md). What an app author needs:
 
 - **Text fields are complete as they are.** `text_input`, `password_input` and `text_area` handle caret and
   word movement, selection (keys and mouse), Ctrl+C/X/V with the system clipboard, undo/redo and word
@@ -515,7 +515,7 @@ field) calls `self.focusable(id)` instead, draws its own focus state and reads `
 A widget with several choices uses `self.focus_choice(first_id, count, &mut selected, key::LEFT, key::RIGHT)`
 instead, and a custom modal layer calls `self.focus_trap(default_first)` before its own widgets, as
 `dialog` does (`true` = the focus starts on its first widget, as in `dialog_danger`). The
-rules themselves are in `rust/senkit/src/focus.rs` (pure logic, tested on the host).
+rules themselves are in `rust/meokit/src/focus.rs` (pure logic, tested on the host).
 
 A window that is not the active one shows no focus ring: a focused text field has the plain border there.
 In a dialog whose last button destroys something, Enter never presses that button: with the ring on it Enter
@@ -531,16 +531,16 @@ cancels, as it does before Tab, when Cancel has the focus. Space presses the but
 | `desktop` | `apps/desktop/` | a window at the bottom level (`ui::attach`), `icon_grid` at chosen places with name plates, popup menu with submenus, question windows |
 | `explorer` | `apps/explorer.rs` | edge-to-edge layout, toolbar, `table_view` with sorting, prompts, context menu, file operations |
 | `editor` | `apps/text_editor.rs` | text area with undo/redo, prompts, unsaved-changes flow |
-| `clock` | `apps/clock/` | list rows laid out with `area` and `canvas`, a picker dialog, a second window (`run_over`), timed frames ([clock.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/clock.md)) |
-| `music` | `apps/music.rs`, `apps/music/` | a layout of its own with `region` and `area`, scroll views, playing sound without a thread ([music.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/music.md)) |
-| `photos` | `apps/photos/` | a picture drawn by the app (`blit`, `pointer_area`), tool toolbars, dialogs as windows (`run_over`); see [images.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/images.md) |
+| `clock` | `apps/clock/` | list rows laid out with `area` and `canvas`, a picker dialog, a second window (`run_over`), timed frames ([clock.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/clock.md)) |
+| `music` | `apps/music.rs`, `apps/music/` | a layout of its own with `region` and `area`, scroll views, playing sound without a thread ([music.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/music.md)) |
+| `photos` | `apps/photos/` | a picture drawn by the app (`blit`, `pointer_area`), tool toolbars, dialogs as windows (`run_over`); see [images.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/images.md) |
 | `taskmgr` | `apps/taskmgr.rs` | meters, a dense table, a context menu, sampling with `request_frame_in`, End task |
 | `terminal` | `apps/terminal.rs` | the shell on a pty, drawn without the toolkit (own glyph atlas); see `docs/terminal.md` |
 | `prefs` | `apps/prefs.rs`, `apps/prefs/`, `ui_extra.rs` | sidebar, panels, switches, dropdowns, footer buttons, settings API, dialogs |
 
 ### The file chooser: Open and Save as
 
-Every app asks for a file with the same window, `senkit::chooser`. It is a program of its own
+Every app asks for a file with the same window, `meokit::chooser`. It is a program of its own
 (`filechooser`), so that a fault in it does not end the app that asked, and it runs as the signed-in user.
 Only system apps can ask, as only they may start programs; on amd64, where apps cannot start programs yet,
 Editor still asks for a typed path. **Planned:** asking from installed apps, which then get the open file.
@@ -580,9 +580,9 @@ drive it and another app can cover it, which is acceptable only while the asker 
 - **Filters go by the name's ending.** The app that opens the file still checks its content.
 
 The question travels in the chooser's arguments and the answer over a pipe, the path with its length before it
-(`senkit/src/chooserproto.rs`, host-tested by `tools/test_chooser.rs`).
+(`meokit/src/chooserproto.rs`, host-tested by `tools/test_chooser.rs`).
 
-**Sizes of files and apps** are written the same way everywhere: `senkit::size::short(bytes)`. Units are B, K,
+**Sizes of files and apps** are written the same way everywhere: `meokit::size::short(bytes)`. Units are B, K,
 M and G in steps of 1024; one decimal below 100 (`4.1K`, `38.2M`), none from 100 up (`225K`, `212M`), so
 everything below 1M stays in K (`920K`). The value is cut off, not rounded. Tested by `tools/test-input.sh`.
 
@@ -621,7 +621,7 @@ completely and removes no original; a move by copying removes the originals only
 **Trash.** Del and "Move to Trash" move the selected items one by one without asking; the status bar names
 what could not be moved. An item whose drive has no Trash, or that finds the disk full, is offered for deleting
 permanently instead ("This drive has no Trash." or "This cannot be undone."); it is never deleted without that
-question. The Trash row of the sidebar shows what is in the user's trash ([trash.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/trash.md)): Name,
+question. The Trash row of the sidebar shows what is in the user's trash ([trash.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/trash.md)): Name,
 Original location and Deleted (newest first; click a header to sort), or the icon view. The toolbar has the
 list and icons buttons (no View options), Restore and Empty Trash; the right-click menu Restore and Delete permanently
 (also Del and Shift+Del there, both asking first). The status bar shows the number of items, the number

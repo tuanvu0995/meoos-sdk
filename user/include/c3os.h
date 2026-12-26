@@ -112,7 +112,7 @@ struct vstat {
     uint16_t uid, gid, mode;
 };
 struct vdirent { char name[VNAME_MAX]; uint64_t size; uint8_t type; uint16_t uid, gid, mode; };
-/* rust/senkit/src/fs.rs declares both structs too and asserts these sizes: change all of them together */
+/* rust/meokit/src/fs.rs declares both structs too and asserts these sizes: change all of them together */
 _Static_assert(sizeof(struct vstat) == 56 && sizeof(struct vdirent) == 80, "layout shared with programs");
 int  vfs_open(const char *path, int flags);
 int  vfs_read(int fd, void *buf, uint32_t n);
@@ -124,7 +124,7 @@ int  vfs_stat(const char *path, struct vstat *st);   /* a symbolic link is descr
 int  vfs_fstat(int fd, struct vstat *st);            /* the open file */
 
 /* Symbolic links (docs/links-design.md). vfs_open() follows a link at the end of a path, vfs_stat() does not.
- * rust/senkit/src/fs.rs declares these too: change them together. All answer 0 or a negative errno value. */
+ * rust/meokit/src/fs.rs declares these too: change them together. All answer 0 or a negative errno value. */
 int  vfs_stat_follow(const char *path, struct vstat *st);      /* what the path leads to */
 int  vfs_open_nofollow(const char *path, int flags);           /* a link at the end: -C3_ELOOP */
 int  vfs_link_text(const char *path, char *buf, int max);      /* what a link says, ended with 0: its length */

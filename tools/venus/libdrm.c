@@ -1,5 +1,5 @@
-/* A replacement for libdrm.so.2 on SenOS, for Mesa's Venus driver (SenOS's docs/gpu-device.md). The real library finds
- * devices through /sys and symbolic links, which SenOS does not have. This one knows the one device,
+/* A replacement for libdrm.so.2 on MeoOS, for Mesa's Venus driver (MeoOS's docs/gpu-device.md). The real library finds
+ * devices through /sys and symbolic links, which MeoOS does not have. This one knows the one device,
  * /dev/gpu0, and passes the ioctls on. Everything else that Mesa links against answers that it is not there. */
 #include <errno.h>
 #include <stdint.h>

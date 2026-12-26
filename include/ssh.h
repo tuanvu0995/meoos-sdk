@@ -194,7 +194,7 @@ struct ssh_conn {
     uint32_t last_rx;               /* ssh_port_ms() of the last packet */
     uint8_t unanswered;             /* keep-alive requests without an answer */
 };
-/* The Rust binding (rust/senkit/src/ssh.rs) declares these structs too, allocates them itself and asserts the
+/* The Rust binding (rust/meokit/src/ssh.rs) declares these structs too, allocates them itself and asserts the
  * same sizes: change both together. Offsets are compared by the host test (tools/ssh-host/layout.c). */
 _Static_assert(sizeof(struct ssh_transport) == 6488 && sizeof(struct ssh_conn) == 200 &&
                sizeof(struct ssh_chan) == 40, "layout shared with Rust");

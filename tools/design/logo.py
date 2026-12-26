@@ -1,11 +1,11 @@
-"""The SenOS logo, the one source of every copy of it in the tree (docs/design-system.md, "Name and logo").
+"""The MeoOS logo, the one source of every copy of it in the tree (docs/design-system.md, "Name and logo").
 
 One path on a 12 x 12 grid, filled with the even-odd rule and never stroked: a stroke would close the eyes and the
 gap by the tail. The first subpath is the body, the others are the eyes. Used by genicons.py (gui/icons12.c),
 genbootlogo.py (gui/splash_logo.c) and genwallpapercat.py (the cat of the Hills wallpaper): run the three after
 changing it.
 
-The SenOS logo: Copyright (C) 2026 Pixalab Team. Not under the AGPL or MIT licence; see NOTICE.md.
+The MeoOS logo: Copyright (C) 2026 Pixalab Team. Not under the AGPL or MIT licence; see NOTICE.md.
 """
 BODY = (
     "M0.5 6C0.5 4.5 1 2.875 1.75 1.562Q2.062 1.062 2.562 1.5L3.812 2.562Q4.5 2.375 5.25 2.625L6.188 1.812"

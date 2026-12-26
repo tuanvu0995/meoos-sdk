@@ -29,7 +29,7 @@
  * Mask pixels in the rounded corners of the tile are not drawn.
  *
  * Architecture neutral; the checks have no dependencies (APPICON_NO_DRAW leaves out the drawing, for host tests).
- * Rust: rust/senkit/src/appicon.rs binds to appicon_draw; there is no second implementation. */
+ * Rust: rust/meokit/src/appicon.rs binds to appicon_draw; there is no second implementation. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

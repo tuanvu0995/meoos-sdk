@@ -2,7 +2,7 @@
 #![no_std]
 #![no_main]
 
-use sensdk::prelude::*;
+use meosdk::prelude::*;
 
 // Closing the window, logging out and shutting down end this app at once: it has nothing to save. An app with
 // unsaved work takes over with `ui.intercept_close(true)` and `ui.close_requested()` (docs/lifecycle.md).
@@ -21,4 +21,4 @@ fn main(_args: Vec<String>) {
     });
 }
 
-sensdk::app!(main);
+meosdk::app!(main);

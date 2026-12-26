@@ -1,4 +1,4 @@
-# How programs for SenOS are compiled and linked on arm64. Included by library.mk's users; SenOS's
+# How programs for MeoOS are compiled and linked on arm64. Included by library.mk's users; MeoOS's
 # arch/arm64/arch.mk includes this file, so the flags have one home.
 
 RUST_TARGET := aarch64-unknown-none-softfloat

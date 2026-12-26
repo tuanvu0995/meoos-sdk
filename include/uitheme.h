@@ -1,6 +1,6 @@
 /* uitheme.h - the flat system style in one place: geometry, and the light and dark palettes used by the top
  * bar, popups and window frames. Used by the display server (soc/qemu-virt/compositor.c); the Rust toolkit
- * mirrors the same palette in rust/senkit/src/ui.rs (module `theme`).
+ * mirrors the same palette in rust/meokit/src/ui.rs (module `theme`).
  * Colors are 0xAARRGGBB. Sizes are pixels. The theme follows the setting `ui.dark` (System Settings). */
 #pragma once
 
@@ -104,7 +104,7 @@
 /* ==== design system tokens (docs/design-system.md) ====
  * The look that every part of the interface shares (approved 2026-12-24). The values above already carry
  * these colors under their older names; code moves to the UI_DS_ names area by area. The Rust
- * toolkit gets every value of this file from rust/senkit/src/theme_tokens.rs, which tools/gentheme.py
+ * toolkit gets every value of this file from rust/meokit/src/theme_tokens.rs, which tools/gentheme.py
  * generates (run it after each change here; `tools/gentheme.py --check` verifies it). The generator reads
  * plain `#define UI_NAME value` lines only. */
 

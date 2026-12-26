@@ -1,12 +1,12 @@
-# Created with SenOS App SDK {{sdk_version}}, interface version {{abi_version}}.
+# Created with MeoOS App SDK {{sdk_version}}, interface version {{abi_version}}.
 [package]
 name = "{{id}}"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# `.sdk` is a link to the SDK root that `senapp` creates and refreshes on every build.
-sensdk = { path = ".sdk/sensdk" }
+# `.sdk` is a link to the SDK root that `meoapp` creates and refreshes on every build.
+meosdk = { path = ".sdk/meosdk" }
 
 [profile.release]
 opt-level = "s"

@@ -71,7 +71,7 @@ def load_seed(path):
     except FileNotFoundError:
         sys.exit("c3sign: no signing key at %s (create one with: c3sign.py keygen)" % path)
     if len(seed) != 32:
-        sys.exit("c3sign: %s is not a c3os signing key" % path)
+        sys.exit("c3sign: %s is not a MeoOS signing key" % path)
     return seed
 
 def main():

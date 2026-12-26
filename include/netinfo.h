@@ -37,7 +37,7 @@ struct net_info {
     uint8_t  security;          /* Wi-Fi: 0 open, 1 WEP, 2 WPA, 3 WPA2, 4 WPA3 */
     uint32_t link_mbps;         /* link speed, 0 = unknown */
 };
-/* Rust declares this struct too (rust/senkit/src/net.rs, rust/c3apps/src/apps/taskmgr.rs) and asserts the
+/* Rust declares this struct too (rust/meokit/src/net.rs, rust/c3apps/src/apps/taskmgr.rs) and asserts the
  * same size: change all of them together. */
 _Static_assert(sizeof(struct net_info) == 152, "layout shared with Rust and with programs");
 

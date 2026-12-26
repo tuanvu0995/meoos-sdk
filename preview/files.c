@@ -59,7 +59,7 @@ static int fail(void)
 /* The Mac path of a system path (relative ones start at "/") */
 static bool host(const char *path, char *out, size_t size)
 {
-    const char *root = getenv("SENAPP_PREVIEW_ROOT");
+    const char *root = getenv("MEOAPP_PREVIEW_ROOT");
     char clean[VPATH_MAX] = "";
     size_t n = 0;
     if (!root || strlen(path) >= VPATH_MAX) { errno = ENAMETOOLONG; return false; }
@@ -139,14 +139,14 @@ int vfs_fstat(int fd, struct vstat *st)
     return fcntl(fd, F_GETPATH, at) ? fail() : stat_host(at, st);
 }
 
-/* there are no symbolic links of SenOS here: the real path is the path, cleaned, if it exists */
+/* there are no symbolic links of MeoOS here: the real path is the path, cleaned, if it exists */
 int vfs_real_path(const char *path, char *out, int max, int for_write)
 {
     (void)for_write;
     HOST(path, at);
     struct stat s;
     if (stat(at, &s)) return fail();
-    const char *inside = at + strlen(getenv("SENAPP_PREVIEW_ROOT"));
+    const char *inside = at + strlen(getenv("MEOAPP_PREVIEW_ROOT"));
     if (!*inside) inside = "/";
     size_t n = strlen(inside) + 1;
     if (max < 0 || n > (size_t)max) return VE_NAMETOOLONG;

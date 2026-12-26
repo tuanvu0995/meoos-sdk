@@ -254,9 +254,9 @@ int repo_list_check(const char *text, size_t n, const uint8_t sig[64], const uin
 
 bool repo_name_reserved(const char *name)
 {
-    static const char *const kept[] = { "senos", "built-in" };
+    static const char *const kept[] = { "meoos", "senos", "built-in" };
     while (*name == ' ') name++;
-    for (size_t k = 0; k < 2; k++) {
+    for (size_t k = 0; k < sizeof(kept) / sizeof(kept[0]); k++) {
         const char *a = name, *b = kept[k];
         while (*b && (*a >= 'A' && *a <= 'Z' ? *a + 32 : *a) == *b) a++, b++;
         while (*a == ' ') a++;

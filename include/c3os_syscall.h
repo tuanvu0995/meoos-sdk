@@ -2,11 +2,11 @@
  *
  * Calling convention on ARM64: svc #0, number in x8, arguments in x0-x5, result in x0 (negative = -errno).
  * Numbers below 0x1000 are Linux's "generic" numbers (the arm64 table), with Linux's argument layouts, so
- * programs and C libraries written for Linux map onto them. c3os's own calls start at 0x1000. */
+ * programs and C libraries written for Linux map onto them. MeoOS's own calls start at 0x1000. */
 #pragma once
 #include <stdint.h>
 
-/* ---- Linux calls that c3os implements ---- */
+/* ---- Linux calls that MeoOS implements ---- */
 #define SYS_getcwd          17
 #define SYS_pselect6        72
 #define SYS_eventfd2        19      /* (initial, flags): C3_EFD_* */
@@ -96,7 +96,7 @@
 #define SYS_renameat2       276
 #define SYS_getrandom       278
 
-/* ---- c3os calls ---- (0x1000-0x103F: process layer; 0x1040+ are handed out to other subsystems) */
+/* ---- MeoOS calls ---- (0x1000-0x103F: process layer; 0x1040+ are handed out to other subsystems) */
 #define C3_BASE             0x1000
 #define C3_batch            0x1000  /* (struct c3_call *calls, n): run n calls with one trap; returns how many ran */
 #define C3_launch           0x1001  /* (const char *command_line): start an app; returns its pid */

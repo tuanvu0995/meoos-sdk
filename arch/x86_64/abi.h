@@ -1,7 +1,7 @@
 /* The Linux ABI of x86-64, as far as it differs between architectures: the kernel and the programs (user/lib)
  * both include it. Programs pass x86-64 system call numbers; the kernel works with the "generic" numbers
  * (include/c3os_syscall.h) and translates at the entry, so that the handlers and the restriction levels are the
- * same on every architecture. c3os's own calls (0x1000 and up) are not translated. */
+ * same on every architecture. MeoOS's own calls (0x1000 and up) are not translated. */
 #pragma once
 #include <stdint.h>
 

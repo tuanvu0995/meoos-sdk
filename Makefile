@@ -1,4 +1,4 @@
-# The SenOS App SDK. `senapp` runs these targets; they can also be run by hand.
+# The MeoOS App SDK. `meoapp` runs these targets; they can also be run by hand.
 #   make            build the C library for apps, build/user/libc3.a
 #   make check      check the interface lock and the generated files
 BUILD ?= build

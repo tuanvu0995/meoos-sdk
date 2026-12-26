@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and sign c3os app packages (.c3pkg). Needs only Python 3. Format: include/pkg.h, docs/packages.md.
+"""Build and sign MeoOS app packages (.c3pkg). Needs only Python 3. Format: include/pkg.h, docs/packages.md.
 
     c3pkg.py keygen <key file>                         create a signing key (never overwrites one)
     c3pkg.py pubkey <key file>                         print its public key (64 hex digits)

@@ -1,4 +1,4 @@
-/* gfx.h - 2D drawing for the c3os GUI: anti-aliased rounded rectangles, shadows, alpha blending and
+/* gfx.h - 2D drawing for the MeoOS GUI: anti-aliased rounded rectangles, shadows, alpha blending and
  * text with pre-rendered JetBrains Mono glyphs. Integer math only (the kernel has no floating point).
  * Colors are 0xAARRGGBB (not premultiplied); alpha 0xFF = opaque. Used by the compositor and, through
  * the Rust crate rust/c3ui, by apps. Everything draws into a struct gfx_surface and is clipped to it. */

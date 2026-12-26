@@ -1,4 +1,4 @@
-/* Linker script for c3os programs (C and Rust). Programs are static and linked at USER_BASE.
+/* Linker script for MeoOS programs (C and Rust). Programs are static and linked at USER_BASE.
  * Code and constants are page aligned in the file, so the kernel maps system apps straight from its image. */
 ENTRY(_start)
 

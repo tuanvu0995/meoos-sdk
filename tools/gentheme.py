@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the Rust design tokens from include/uitheme.h, the single source of the c3os theme.
+"""Generate the Rust design tokens from include/uitheme.h, the single source of the MeoOS theme.
 
 Usage (from the repository root):
-  tools/gentheme.py             write rust/senkit/src/theme_tokens.rs
+  tools/gentheme.py             write rust/meokit/src/theme_tokens.rs
   tools/gentheme.py --check     exit 1 if that file is not what the header would generate
   tools/gentheme.py --contrast  print the contrast ratios of the text and fill pairs (docs/design-system.md)
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = ROOT / "include" / "uitheme.h"
-OUT = ROOT / "rust" / "senkit" / "src" / "theme_tokens.rs"
+OUT = ROOT / "rust" / "meokit" / "src" / "theme_tokens.rs"
 DEFINE = re.compile(r"^#define\s+UI_(\w+)\s+(.*?)\s*(?:/\*.*)?$")
 
 
@@ -29,7 +29,7 @@ def rust():
            "#![allow(dead_code)]", ""]
     for name, value in tokens():
         value = value.replace("UI_", "")
-        if value.startswith("GFX_"):                 # a face of include/gfx.h: the same variant of senkit's Font
+        if value.startswith("GFX_"):                 # a face of include/gfx.h: the same variant of meokit's Font
             face = {"GFX_BODY": "Body", "GFX_BOLD": "Bold", "GFX_SMALL": "Small", "GFX_LARGE": "Large",
                     "GFX_SEMIBOLD": "SemiBold"}[value]
             out.append(f"pub const {name}: crate::gfx::Font = crate::gfx::Font::{face};")

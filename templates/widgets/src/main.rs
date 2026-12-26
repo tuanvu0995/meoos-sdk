@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 
-use sensdk::prelude::*;
+use meosdk::prelude::*;
 
 fn main(_args: Vec<String>) {
     let mut tasks: Vec<(String, bool)> = vec![(String::from("Try this app"), false)];
@@ -101,4 +101,4 @@ fn main(_args: Vec<String>) {
     });
 }
 
-sensdk::app!(main);
+meosdk::app!(main);

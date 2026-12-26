@@ -53,7 +53,7 @@ static unsigned version = 1;
 
 int preview_dark(void)
 {
-    if (dark < 0) dark = getenv("SENAPP_PREVIEW_DARK") != NULL;
+    if (dark < 0) dark = getenv("MEOAPP_PREVIEW_DARK") != NULL;
     return dark;
 }
 
@@ -63,7 +63,7 @@ int setting_get_int(const char *key, int def)
 {
     if (!strcmp(key, "ui.dark")) return preview_dark();
     if (!strcmp(key, "ui.accent")) {
-        const char *a = getenv("SENAPP_PREVIEW_ACCENT");
+        const char *a = getenv("MEOAPP_PREVIEW_ACCENT");
         return a ? atoi(a) : def;
     }
     return def;

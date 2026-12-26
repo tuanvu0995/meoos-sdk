@@ -152,7 +152,7 @@ enum {
     PKG_E_NOMEM = -14,
     PKG_E_LIMIT = -15,      /* too many installed apps */
     PKG_E_ICON = -16,       /* icon.c3icon is not a valid app icon */
-    PKG_E_SIGNER = -17,     /* its key may not sign this app: a "sen-" id, or an update signed by another key than the installed version */
+    PKG_E_SIGNER = -17,     /* its key may not sign this app: a "meo-" id, or an update signed by another key than the installed version */
     PKG_E_MANIFEST = -18,   /* the permission list inside app.elf is damaged */
     PKG_E_RESTRICTED = -19, /* a third party's app declares a permission only the vendor's apps may have */
     PKG_E_LOOKALIKE = -20,  /* a third party's app has the id or display name of something of the system */
@@ -176,7 +176,7 @@ const char *pkg_strerror(int err);
 bool pkg_id_ok(const char *id);                               /* [a-z0-9-]{1,31}, no leading dash: safe as a folder name */
 bool pkg_id_reserved(const char *id);                         /* "dev-..." and "file-...": never a package (see pkg_format.c) */
 bool pkg_id_language(const char *id);                         /* "lang-<name>": a language package, never an app */
-bool pkg_id_vendor_only(const char *id);                      /* "sen-...": only packages signed with a vendor key */
+bool pkg_id_vendor_only(const char *id);                      /* "meo-...": only packages signed with a vendor key */
 const char *pkg_system_app_name(const char *id);              /* display name of an app of the system, NULL for any other program */
 bool pkg_looks_like_system(const char *id, const char *name); /* would a user take it for part of the system? refused for third parties */
 bool pkg_path_ok(const char *path);                           /* relative, no "." or ".." parts, no hidden names */

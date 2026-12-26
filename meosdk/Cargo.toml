@@ -1,0 +1,13 @@
+[package]
+name = "meosdk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The MeoOS App SDK: the stable API for apps that are built outside the OS tree (see docs/sdk.md)"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# the OS's own app kit: system bindings and the c3ui toolkit. meosdk re-exports it and adds no copy.
+meokit = { path = "../rust/meokit" }

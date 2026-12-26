@@ -78,6 +78,6 @@ int repo_list_package(const char *text, size_t n, uint32_t i, struct repo_packag
  * repository that is being added); serial not below min_serial; now (UTC seconds, 0 = unknown) before expires. */
 int repo_list_check(const char *text, size_t n, const uint8_t sig[64], const uint8_t *pinned, const uint8_t *next,
                     uint32_t min_serial, uint32_t now, struct repo_list *out);
-bool repo_name_reserved(const char *name);  /* "SenOS" and "Built-in" in any case: only the system's own */
+bool repo_name_reserved(const char *name);  /* "MeoOS" and "Built-in" in any case: only the system's own */
 /* The first 128 bits of the SHA-256 of a key, as 32 hex digits: what a user is shown and can compare */
 void repo_key_fingerprint(const uint8_t key[32], char out[33]);

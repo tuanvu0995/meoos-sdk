@@ -1,6 +1,6 @@
 /* App icons: the format checks and the one routine that draws them (include/appicon.h).
  * Built into the kernel (the display server, the Start menu) and into the C library for apps (the Rust toolkit
- * calls it through rust/senkit/src/appicon.rs). */
+ * calls it through rust/meokit/src/appicon.rs). */
 #include <stdbool.h>
 #include "appicon.h"
 

@@ -1,9 +1,0 @@
-#!/usr/bin/env python3
-"""senapp: create, build, run and test SenOS apps. The code is in senapplib/; see docs/senapp.md."""
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from senapplib.cli import main  # noqa: E402
-
-sys.exit(main())

@@ -1,13 +1,13 @@
-# Your first SenOS app
+# Your first MeoOS app
 
 A tip calculator in about 50 lines: a text input, buttons, a result, a value that is remembered. You need the setup of
-[sdk.md](sdk.md) (`senapp doctor` prints `ready`). Every step works the same for a person at a terminal and
+[sdk.md](sdk.md) (`meoapp doctor` prints `ready`). Every step works the same for a person at a terminal and
 for an AI agent; an agent adds `--json` to read the answers.
 
 ## 1. Create the app
 
 ```sh
-senapp new tip-calc --name "Tip Calculator"
+meoapp new tip-calc --name "Tip Calculator"
 cd tip-calc
 ```
 
@@ -17,11 +17,11 @@ This creates `package.conf` (the manifest), `Cargo.toml`, `src/main.rs` and `AGE
 ## 2. Run it and look at it
 
 ```sh
-senapp run
-senapp screenshot -o shot.png
+meoapp run
+meoapp screenshot -o shot.png
 ```
 
-`run` builds the app, starts SenOS in a virtual machine without a window, installs the app and starts it. The
+`run` builds the app, starts MeoOS in a virtual machine without a window, installs the app and starts it. The
 first run also builds the OS, once. Open `shot.png`: a window titled "Tip Calculator" with a button.
 
 ## 3. Write the app
@@ -33,9 +33,9 @@ Replace `src/main.rs` with:
 #![no_std]
 #![no_main]
 
-use sensdk::prelude::*;
+use meosdk::prelude::*;
 
-/// "12.50" -> 1250 cents. There is no floating point on SenOS: money is counted in cents.
+/// "12.50" -> 1250 cents. There is no floating point on MeoOS: money is counted in cents.
 fn parse_cents(text: &str) -> Option<u32> {
     let (whole, frac) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
     let whole: u32 = whole.parse().ok()?;
@@ -96,7 +96,7 @@ fn main(_args: Vec<String>) {
     });
 }
 
-sensdk::app!(main);
+meosdk::app!(main);
 ```
 
 What to notice:
@@ -115,18 +115,18 @@ What to notice:
 ## 4. Run it again and use it
 
 ```sh
-senapp run                       # replaces the running session
-senapp type "80"
-senapp click 298 221             # the 20% button; take a screenshot first to find positions
-senapp log --wait-for "tip-calc: tip set to 20%" --timeout 10
-senapp screenshot -o shot.png    # shows: Tip 16.00   Total 96.00
+meoapp run                       # replaces the running session
+meoapp type "80"
+meoapp click 298 221             # the 20% button; take a screenshot first to find positions
+meoapp log --wait-for "tip-calc: tip set to 20%" --timeout 10
+meoapp screenshot -o shot.png    # shows: Tip 16.00   Total 96.00
 ```
 
 `log --wait-for` is how to wait for the app: input is delivered asynchronously, so check that the app has
 reacted before the next step or before taking the screenshot that proves it.
 
 If the build fails, the compiler's messages are printed (on stderr) and the exit code is 1. Fix the first
-error and run again. If the app ends at once, `senapp log` shows why (a panic prints
+error and run again. If the app ends at once, `meoapp log` shows why (a panic prints
 `[rust] app panicked: ...`).
 
 ## 5. Keep data
@@ -135,32 +135,32 @@ The app's own data folder needs no permission and is the place for everything it
 its percentage there. `fs::save` replaces a file all at once and returns when the new content is on the disk; `fs::write` is for
 what may be lost in a power cut a few seconds later.
 
-`senapp run` starts from an empty disk each time; `senapp run --keep-disk` keeps the disk of the previous run,
+`meoapp run` starts from an empty disk each time; `meoapp run --keep-disk` keeps the disk of the previous run,
 which is how to test that data survives a restart:
 
 ```sh
-senapp run --keep-disk
-senapp screenshot -o shot.png    # the 20% button is still the selected one
-senapp shell "cat /home/dev/.appdata/tip-calc/percent.txt"
+meoapp run --keep-disk
+meoapp screenshot -o shot.png    # the 20% button is still the selected one
+meoapp shell "cat /home/dev/.appdata/tip-calc/percent.txt"
 ```
 
-The template `files` (`senapp new my-journal --template files`) is a complete example.
+The template `files` (`meoapp new my-journal --template files`) is a complete example.
 
 ## 6. Permissions
 
 The calculator needs none: `permissions =` stays empty. An app that wants more declares it in `package.conf`,
 for example `permissions = documents, network`, and the user is asked in a system prompt the first time the
 app uses it. An app made with the SDK is sandboxed: without the line in the manifest *and* the user's yes, the
-call fails (`Err`, `None` or `false`), so handle that case. The keys are listed in [permissions.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/permissions.md).
+call fails (`Err`, `None` or `false`), so handle that case. The keys are listed in [permissions.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/permissions.md).
 
 ## 7. Stop
 
 ```sh
-senapp stop
+meoapp stop
 ```
 
 ## Where next
 
 - [sdk-api.md](sdk-api.md): every widget and function.
-- `senapp new NAME --template widgets`: list, toggle, dialog, status bar in one small app.
+- `meoapp new NAME --template widgets`: list, toggle, dialog, status bar in one small app.
 - Packaging and installing on a real machine are planned ([sdk-design.md](sdk-design.md)).

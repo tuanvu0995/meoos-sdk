@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-render the anti-aliased glyph atlases of the c3os GUI (gui/gfx_fontdata.c).
+"""Pre-render the anti-aliased glyph atlases of the MeoOS GUI (gui/gfx_fontdata.c).
 Usage: tools/genfont.py JetBrainsMono-Regular.ttf JetBrainsMono-Bold.ttf JetBrainsMono-SemiBold.ttf > gui/gfx_fontdata.c
 The three files are from one release: 2.305, fonts/ttf of github.com/JetBrains/JetBrainsMono.
 JetBrains Mono is licensed under the SIL Open Font License 1.1 (https://www.jetbrains.com/lp/mono/).

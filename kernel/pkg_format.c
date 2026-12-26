@@ -41,7 +41,7 @@ bool pkg_id_ok(const char *id) { return app_id_ok(id); }
  * program "file-<hash>". A package with such an id would inherit the permission grants made to those. */
 bool pkg_id_reserved(const char *id) { return starts(id, "dev-") || starts(id, "file-"); }
 
-/* Ids of the OS vendor's own packages: "sen-..." and the names people know SenOS packages by, so that no other
+/* Ids of the OS vendor's own packages: "meo-..." and the names people know MeoOS packages by, so that no other
  * signer (a repository a user added) can take one first. The list is part of the system image, which the vendor
  * signs; a new name comes with a system update. The header does not say who signed a package, so the installer
  * applies this rule after it has checked the signature. */
@@ -50,7 +50,7 @@ static const char *const vendor_ids[] = { "webkit", "lara", "media-codecs" };
 bool pkg_id_vendor_only(const char *id)
 {
     for (size_t i = 0; i < sizeof(vendor_ids) / sizeof(vendor_ids[0]); i++) if (same(id, vendor_ids[i])) return true;
-    return starts(id, "sen-");
+    return starts(id, "meo-") || starts(id, "sen-");
 }
 
 /* A helper's name may have capitals and underscores (the names of WebKit's helpers do); ids never do. */
@@ -76,7 +76,7 @@ static const struct { const char *id, *name; } system_apps[] = {
  * not belong here: nothing may trust a program because of its name. */
 /* "textedit" is the old name of the Editor: stored shortcuts and settings that say it are read as the Editor
  * (gui/session.c, desktop/shortcut.rs), so no package may take it. */
-static const char *const system_words[] = { "system", "senos", "files", "updates", "settings", "textedit" };
+static const char *const system_words[] = { "system", "meoos", "senos", "files", "updates", "settings", "textedit" };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 

@@ -1,6 +1,6 @@
-/* A replacement for libdrm.so.2 on SenOS, for Mesa's Intel Vulkan driver (ANV), as tools/venus/libdrm.c is for
- * Venus (SenOS's docs/intel-render-design.md, "Device discovery"). The real library finds devices through /sys, which
- * SenOS does not have. This one knows the one device, /dev/gpu0, asks the kernel which Intel GPU it is and
+/* A replacement for libdrm.so.2 on MeoOS, for Mesa's Intel Vulkan driver (ANV), as tools/venus/libdrm.c is for
+ * Venus (MeoOS's docs/intel-render-design.md, "Device discovery"). The real library finds devices through /sys, which
+ * MeoOS does not have. This one knows the one device, /dev/gpu0, asks the kernel which Intel GPU it is and
  * passes the syncobj and PRIME calls on. The display calls that Mesa links against answer that they are not
  * there. Never run yet. */
 #include <errno.h>

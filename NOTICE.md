@@ -1,13 +1,13 @@
 # Notices
 
-Copyright (C) 2026 Pixalab Team. The SenOS App SDK is under the MIT licence ([LICENSE](LICENSE)): the libraries
-that end up inside apps and the tools (`senapp`, `tools/`). What follows keeps its own terms.
+Copyright (C) 2026 Pixalab Team. The MeoOS App SDK is under the MIT licence ([LICENSE](LICENSE)): the libraries
+that end up inside apps and the tools (`meoapp`, `tools/`). What follows keeps its own terms.
 
-## The SenOS name and logo
+## The MeoOS name and logo
 
 The logo artwork is **Copyright (C) 2026 Pixalab Team** and is **not** under the MIT licence. You may copy and
-distribute it unchanged as part of an unmodified SenOS and of programs built with this SDK, which carries it in
-its icon table, and use it, and the name SenOS, to refer to SenOS. A changed version of SenOS or of this SDK
+distribute it unchanged as part of an unmodified MeoOS and of programs built with this SDK, which carries it in
+its icon table, and use it, and the name MeoOS, to refer to MeoOS. A changed version of MeoOS or of this SDK
 uses a name and a logo of its own. No trademark right is granted.
 
 | File | What is the logo in it |

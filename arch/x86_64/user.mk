@@ -1,4 +1,4 @@
-# How programs for SenOS are compiled and linked on x86_64. Included by library.mk's users; SenOS's
+# How programs for MeoOS are compiled and linked on x86_64. Included by library.mk's users; MeoOS's
 # arch/x86_64/arch.mk includes this file, so the flags have one home.
 
 RUST_TARGET := x86_64-unknown-none

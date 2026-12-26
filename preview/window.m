@@ -1,6 +1,6 @@
 /* window.m - the window calls of include/win.h on macOS: every window of the app is an AppKit window that
  * shows the app's pixels, one app pixel per point. There is no run loop of its own: the Mac's events are taken
- * while the app waits for one. With SENAPP_PREVIEW_SHOT nothing is shown: the first window's picture is
+ * while the app waits for one. With MEOAPP_PREVIEW_SHOT nothing is shown: the first window's picture is
  * written to that PNG file once the app has settled, and the program ends. */
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
@@ -34,7 +34,7 @@ static char clip[65536];
 static int clip_len;
 
 static struct pwin *find(int id) { return id > 0 && id <= MAX_WINS && wins[id - 1].used ? &wins[id - 1] : NULL; }
-static const char *shot_path(void) { return getenv("SENAPP_PREVIEW_SHOT"); }
+static const char *shot_path(void) { return getenv("MEOAPP_PREVIEW_SHOT"); }
 
 static void push(int id, struct win_event e)
 {
@@ -62,7 +62,7 @@ static bool next_input(void)
 {
     static NSMutableArray<NSString *> *steps;
     if (!steps) {
-        const char *script = getenv("SENAPP_PREVIEW_INPUT");
+        const char *script = getenv("MEOAPP_PREVIEW_INPUT");
         steps = [[@(script ? script : "") componentsSeparatedByString:@";"] mutableCopy];
     }
     struct pwin *p = find(1);
@@ -282,7 +282,7 @@ int win_create_ex(const struct win_opts *o)
     *p = (struct pwin){ 0 };
     p->used = true;
     resize_buffer(p, o->w < 80 ? 80 : o->w, o->h < 40 ? 40 : o->h);
-    if (shot_path() && !getenv("SENAPP_PREVIEW_INPUT")) return id;
+    if (shot_path() && !getenv("MEOAPP_PREVIEW_INPUT")) return id;
     @autoreleasepool {
         start_app();
         NSWindowStyleMask style = o->flags & WIN_F_FRAMELESS ? NSWindowStyleMaskBorderless
@@ -390,7 +390,7 @@ int win_wait(int id, struct win_event *ev, uint32_t timeout_ms)
 
 int win_wait_any(const int *ids, int n, uint32_t timeout_ms) { return wait_for_any(ids, n, timeout_ms); }
 
-/* thumbnails and screen captures exist on SenOS only: nothing here reads another window */
+/* thumbnails and screen captures exist on MeoOS only: nothing here reads another window */
 int win_set_no_capture(int id, bool on)
 {
     (void)on;
