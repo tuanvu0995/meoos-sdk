@@ -33,6 +33,7 @@ Start with [docs/sdk.md](docs/sdk.md) and [docs/sdk-tutorial.md](docs/sdk-tutori
 | `preview/` | what stands in for SenOS in `senapp preview` |
 | `rust/senkit/` | the toolkit and system bindings; SenOS's own apps use it too |
 | `rust/senvk/`, `tools/venus/senos.h` | Vulkan for senkit apps and its C layer on glibc; `senapp` does not build such an app yet (**Planned**) |
+| `tools/venus/libdrm.c`, `tools/anv/libdrm.c` | the `libdrm.so.2` that a Vulkan program loads on SenOS, one for each driver ([below](#libdrm-for-vulkan)) |
 | `user/` | the C library for apps, start-up code, linker script `app.ld` |
 | `include/`, `arch/*/abi.h`, `audio/dsp_core.h` | the interface between the system and programs ([docs/versioning.md](docs/versioning.md)) |
 | `lib/`, `gui/`, `kernel/` | code built into both the SenOS kernel and apps (strings, drawing, icons, manifests, package format) |
@@ -42,6 +43,22 @@ Start with [docs/sdk.md](docs/sdk.md) and [docs/sdk-tutorial.md](docs/sdk-tutori
 
 `user/`, `lib/`, `gui/`, `kernel/`, `include/` and `rust/senkit` keep the paths they have in SenOS, so a change
 made there applies here unchanged.
+
+## libdrm for Vulkan
+
+Mesa's Vulkan drivers find the GPU through `libdrm.so.2`. The real library reads `/sys`, which SenOS does not
+have, so SenOS ships a small replacement: `tools/venus/libdrm.c` for the Venus driver (virtio GPU) and
+`tools/anv/libdrm.c` for the Intel driver (ANV, not yet run on a real GPU). It is loaded into the app's own
+process and is under the MIT licence like the rest of the SDK.
+
+Each file is built on its own, with a Linux (glibc) compiler and the headers of libdrm (MIT, Debian package
+`libdrm-dev`), which are not in this repository:
+
+```sh
+$CC -O2 -shared -fPIC -I/usr/include/libdrm -Wl,-soname,libdrm.so.2 -o libdrm.so.2 tools/venus/libdrm.c
+```
+
+For a cross compiler add `--sysroot=$SYSROOT` and take the headers from `$SYSROOT/usr/include/libdrm`.
 
 ## Versions
 
@@ -53,7 +70,7 @@ made there applies here unchanged.
 
 The kernel, drivers, display server and its other headers; the system apps (`rust/c3apps` and their crates); the
 C test programs (`user/tests`); the SSH library and its program side (`lib/ssh`, `user/ssh`, `user/libssh.mk`), so an app built with the SDK cannot
-use `senkit::ssh`; the Vulkan package with its `libdrm` and test programs (`tools/venus`, `tools/anv`);
+use `senkit::ssh`; the Vulkan package (drivers, packaging and test programs);
 the sample packages; the tools that build images and test them.
 
 ## How SenOS uses this repository
