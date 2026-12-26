@@ -33,12 +33,23 @@
 #define PKG_EXEC_NAME  "app.elf"            /* the required file: the program the loader starts */
 #define PKG_INFO_NAME  "pkg.info"           /* written by the installer, never taken from a package */
 #define PKG_ICON_NAME  "icon.c3icon"        /* optional file: the app icon (include/appicon.h), checked at install */
+#define PKG_CLI_NAME   "app.cli"            /* optional file, "command-line = yes": nothing to open, no Start menu entry */
 #define PKG_SIGN_PURPOSE "c3os-package"
 /* Shared libraries (docs/packages.md, "Dependencies"). A library is a package of the OS vendor that is never
  * started by itself; an app names it with its ABI number. What a package is or needs is its first entry, app.deps
  * (made by tools/c3pkg.py from package.conf), and the header flag PKG_HF_DEPS says that it is there. */
 #define PKG_HF_DEPS       1u                /* header flags: the first entry is app.deps */
 #define PKG_HF_SYSAPP     2u                /* header flags: a system app update; never with PKG_HF_DEPS */
+/* Data packages (header flag PKG_HF_DATA): a file that is only ever read, never run. The one kind so far is a
+ * language of the text editor: id "lang-<name>", exactly one file, signed with a vendor key, installed at
+ * PKG_LANG_DIR/<id>/ instead of PKG_APPS_DIR. The id alone says where a package lives, so "lang-" is reserved for
+ * them: no app may have such an id. */
+#define PKG_HF_DATA       4u                /* header flags: a data package; never with another flag */
+#define PKG_LANG_PREFIX   "lang-"
+#define PKG_LANG_FILE     "language.conf"
+#define PKG_LANG_MAX      (32u * 1024)      /* bytes of PKG_LANG_FILE */
+#define PKG_MAX_LANGS     32                /* installed at the same time */
+#define PKG_LANG_DIR      "/data/languages"
 #define PKG_SYSAPP_RECORD "app.sys"         /* the signed record of the program, written by the loader's host tool */
 #define PKG_SYSAPP_VERSION_AT 20u           /* where the record has its version (include/sysapp.h) */
 #define PKG_SYSAPP_ELF_MAX    (32u << 20)   /* bytes of app.elf */
@@ -50,7 +61,7 @@
 #define PKG_DEPS_MAX      4                 /* libraries one app may need */
 #define PKG_ABI_MAX       65535u
 #define PKG_EXT           ".c3pkg"          /* <id>.c3pkg: how a library's package file is found */
-#define PKG_SYSTEM_DIR    "/system/packages"    /* the second place it is looked for in */
+#define PKG_SYSTEM_DIR    "/system/packages"    /* packages of the system image, not installed: the second place */
 struct pkg_dep {
     char     id[PKG_ID_MAX];
     uint16_t abi;
@@ -91,7 +102,7 @@ struct pkg_header {                         /* 128 bytes; keep in step with tool
     uint16_t arch;                          /* enum pkg_arch */
     uint32_t total_size;                    /* the whole file, signature included */
     uint16_t nfiles;
-    uint16_t flags;                         /* 0, PKG_HF_DEPS or PKG_HF_SYSAPP */
+    uint16_t flags;                         /* 0, PKG_HF_DEPS, PKG_HF_SYSAPP or PKG_HF_DATA */
     uint32_t vcode;                         /* version as a number: major << 20 | minor << 10 | patch */
     uint32_t color;                         /* 0xRRGGBB of the app's tile in the Start menu */
     char     id[PKG_ID_MAX];                /* a-z 0-9 -, 1 to 31 characters; the name of its directory */
@@ -119,6 +130,7 @@ struct pkg_scan {
     bool     library;                       /* and it says that this is a library */
     bool     sysapp;                        /* the header says system app update */
     uint16_t entry;                         /* entries accepted so far */
+    bool     data;                          /* a data package: PKG_LANG_FILE and nothing else */
     char     helper[PKG_MAX_HELPERS][PKG_ID_MAX];   /* their names, to refuse two that differ only in case */
 };
 
@@ -156,12 +168,14 @@ enum {
     PKG_E_SOURCE = -30,     /* the installed app came from somewhere else */
     PKG_E_REPO_LIST = -31,  /* the repository's list is not signed, older than one seen, or not a list */
     PKG_E_APP_TABLE = -32,  /* the sandbox has no room for another app, so it could not be given permissions */
+    PKG_E_DATA = -33,       /* a data package that holds anything but what its kind allows */
 };
 const char *pkg_strerror(int err);
 
 /* ---- format checks (kernel/pkg_format.c: no kernel dependencies, also built for the host tests) ---- */
 bool pkg_id_ok(const char *id);                               /* [a-z0-9-]{1,31}, no leading dash: safe as a folder name */
 bool pkg_id_reserved(const char *id);                         /* "dev-..." and "file-...": never a package (see pkg_format.c) */
+bool pkg_id_language(const char *id);                         /* "lang-<name>": a language package, never an app */
 bool pkg_id_vendor_only(const char *id);                      /* "sen-...": only packages signed with a vendor key */
 const char *pkg_system_app_name(const char *id);              /* display name of an app of the system, NULL for any other program */
 bool pkg_looks_like_system(const char *id, const char *name); /* would a user take it for part of the system? refused for third parties */
@@ -193,7 +207,13 @@ int  pkg_check_elf(const uint8_t *head, size_t n, int native_arch, bool pie_ok);
 uint32_t pkg_parse_version(const char *s);                    /* "1.2.3" -> vcode, 0 if malformed */
 int  pkg_parse_tasks(const char *text, size_t n, struct pkg_task out[PKG_TASKS_MAX]);   /* app.tasks: tasks, or -1 */
 
-/* ---- installed apps (kernel/pkg.c) ---- */
+/* Packages that come with the system image and are not installed: PKG_SYSTEM_DIR/<id>.c3pkg (fs/vfs.c serves them
+ * from the kernel image). The build makes the table (tools/mksysimg.py --packages); it ends with a zeroed row.
+ * Installing one is an ordinary install of that file, with every check. */
+struct pkg_shipped { const char *file; const uint8_t *start, *end; };
+extern const struct pkg_shipped pkg_shipped[];
+
+/* ---- installed packages (kernel/pkg.c): apps, shared libraries and data packages (pkg_id_language) ---- */
 struct pkg_info {
     char     id[PKG_ID_MAX], name[32], version[16], glyph[16];
     char     key[17];                       /* fingerprint of the key that signed it (16 hex digits) */
@@ -248,7 +268,7 @@ int  pkg_sysapp_versions(const char *id, uint32_t *factory, uint32_t *running);
 /* The state of that job; out->state is PKG_JOB_IDLE if there is none the caller may see. icon as in pkg_install,
  * filled when the job is done and out->info.icon is set. */
 void pkg_progress(struct pkg_progress *out, uint8_t *icon);
-int  pkg_list(int index, struct pkg_info *out);               /* PKG_OK, or PKG_E_NOTFOUND past the end */
+int  pkg_list(int index, struct pkg_info *out);               /* no data packages. PKG_OK, or PKG_E_NOTFOUND past the end */
 int  pkg_info(const char *id, struct pkg_info *out);          /* also for a program of the system image: key is "" then, and name too if it is no app to a user */
 int  pkg_icon(const char *id, uint8_t *icon);                 /* the icon of a package or a built-in app (APPICON_BYTES), or PKG_E_NOTFOUND */
 uint32_t pkg_generation(void);                                /* changes whenever an app is installed or removed */
@@ -256,6 +276,11 @@ uint32_t pkg_generation(void);                                /* changes wheneve
 int  pkg_plan(const char *path, struct pkg_plan *out);
 /* The installed apps that list library `id`: how many ids were written (at most max) */
 int  pkg_users(const char *id, char ids[][PKG_ID_MAX], int max);
+/* Why PKG_E_NEEDED: the installed apps that keep the package file at path from being installed, because they need
+ * the library as it is. How many ids were written (at most max), 0 if that is not why, or if there is no such file.
+ * Judges by the headers, like pkg_plan(), and also an older version as --force would.
+ * Also 0 on a kernel from before this call, so a program must not depend on it (C3_ABI_VERSION stays). */
+int  pkg_needed_by(const char *path, char ids[][PKG_ID_MAX], int max);
 /* The libraries installed app `app_id` may use: how many ids were written to ids (at most max), 0 for an app
  * without any, negative on error. Only verified ones: installed, a library, signed with a key the running system
  * trusts as the vendor's, with the ABI and lowest version the app names. The folder of a library is
@@ -305,7 +330,11 @@ bool pkg_signer_is_vendor(const char *id);
 
 /* Start menu provider: installed apps in the order of pkg_list. The strings and the icon stay valid until
  * a call after pkg_generation() has changed. For the display server only: there is one copy of the list. */
-struct pkg_menu_item { const char *label, *cmd; const void *icon; };        /* icon: APPICON_BYTES bytes, or NULL */
+struct pkg_menu_item {
+    const char *label, *cmd;
+    const void *icon;                       /* APPICON_BYTES bytes, or NULL */
+    bool command_line;                      /* named, but never offered in the menu */
+};
 int  pkg_menu_item(int index, struct pkg_menu_item *out);     /* 0, or -1 past the end; cheap (cached) */
 
 /* ---- system calls (kernel/pkg_sys.c; user side: user/lib/pkg.c, which gives apps pkg_list, pkg_info,
@@ -330,3 +359,4 @@ int  pkg_menu_item(int index, struct pkg_menu_item *out);     /* 0, or -1 past t
 #define C3_pkg_repo_text   0x106D  /* (const char *id, char *out, size_t max): the length */
 #define C3_pkg_source      0x106F  /* (const char *app_id, char repo[33]): a system app only */
 #define C3_pkg_install_repo 0x106E /* (const char *path, const char *id, const char *app, struct pkg_info *out or NULL) */
+#define C3_pkg_needed_by   0x10D0  /* (const char *path, char ids[][32], int max): a system app only */

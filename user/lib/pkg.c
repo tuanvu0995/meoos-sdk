@@ -49,6 +49,11 @@ int pkg_users(const char *id, char ids[][PKG_ID_MAX], int max)
     long r = SC3(C3_pkg_users, id, ids, max);
     return r < 0 ? 0 : (int)r;
 }
+int pkg_needed_by(const char *path, char ids[][PKG_ID_MAX], int max)
+{
+    long r = SC3(C3_pkg_needed_by, path, ids, max);
+    return r < 0 ? 0 : (int)r;
+}
 int pkg_repo_add(const char *url, const char *list, size_t n, const uint8_t sig[64])
 {
     return result(SC4(C3_pkg_repo_add, url, list, n, sig));

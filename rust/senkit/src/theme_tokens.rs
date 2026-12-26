@@ -86,6 +86,7 @@ pub const DS_SMALL_CELL_W: i32 = 7;
 pub const DS_SMALL_LINE_H: i32 = 18;
 pub const DS_LARGE_CELL_W: i32 = 16;
 pub const DS_LARGE_LINE_H: i32 = 38;
+pub const FONT_BAR: crate::gfx::Font = crate::gfx::Font::SemiBold;
 pub const DS_SP0: i32 = 0;
 pub const DS_SP1: i32 = 2;
 pub const DS_SP2: i32 = 4;

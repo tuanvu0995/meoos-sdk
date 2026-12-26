@@ -8,8 +8,7 @@ extern crate alloc;
 
 pub mod alarm;
 pub mod appicon;
-#[cfg(not(feature = "kernel-apps"))]
-pub mod chooser;          // needs user processes
+pub mod chooser;
 pub mod chooserproto;
 pub mod cmdline;
 pub mod editor;
@@ -22,14 +21,13 @@ pub mod gfx;
 pub mod grid_layout;
 pub mod intake;
 pub mod layoutmodel;
+pub mod menumodel;
 pub mod notify;
 pub mod partname;
 pub mod pathparts;
-#[cfg(not(feature = "kernel-apps"))]
-pub mod poll;             // needs user processes
+pub mod poll;
 pub mod net;
-#[cfg(not(feature = "kernel-apps"))]
-pub mod process;          // needs user processes
+pub mod process;
 pub mod random;
 pub mod repaint;
 pub mod sandbox;

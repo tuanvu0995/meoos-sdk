@@ -3,7 +3,6 @@
 //! process. It is mapped on its own, only while frames are being drawn (`ui/frame.rs`). Apps built into the
 //! kernel have no mappings of their own and take it from the heap.
 
-#[cfg(not(feature = "kernel-apps"))]
 extern "C" {
     // user/lib/pages.c
     fn c3_pages_map(bytes: usize) -> *mut u32;
@@ -12,15 +11,10 @@ extern "C" {
 
 /// Pixels that can be given back to the system at any time.
 pub(super) struct Buffer {
-    #[cfg(not(feature = "kernel-apps"))]
     ptr: *mut u32,
-    #[cfg(not(feature = "kernel-apps"))]
     len: usize,
-    #[cfg(feature = "kernel-apps")]
-    heap: alloc::vec::Vec<u32>,
 }
 
-#[cfg(not(feature = "kernel-apps"))]
 impl Buffer {
     pub(super) const fn new() -> Buffer {
         Buffer { ptr: core::ptr::null_mut(), len: 0 }
@@ -54,30 +48,6 @@ impl Buffer {
     }
 }
 
-#[cfg(feature = "kernel-apps")]
-impl Buffer {
-    pub(super) const fn new() -> Buffer {
-        Buffer { heap: alloc::vec::Vec::new() }
-    }
-    pub(super) fn ensure(&mut self, len: usize) -> bool {
-        if self.heap.len() != len {
-            self.release();
-            self.heap = alloc::vec![0; len];
-        }
-        true
-    }
-    pub(super) fn release(&mut self) {
-        self.heap = alloc::vec::Vec::new();
-    }
-    pub(super) fn is_empty(&self) -> bool {
-        self.heap.is_empty()
-    }
-    pub(super) fn pixels(&mut self) -> &mut [u32] {
-        &mut self.heap
-    }
-}
-
-#[cfg(not(feature = "kernel-apps"))]
 impl Drop for Buffer {
     fn drop(&mut self) {
         self.release();

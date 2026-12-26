@@ -195,13 +195,19 @@ int  win_pending(int id);
 #define WIN_WAIT_ANY_MAX 8
 int  win_wait_any(const int *ids, int n, uint32_t timeout_ms);
 void win_set_title(int id, const char *title);
-/* The menu bar at the top of the screen shows the focused app's menus. spec, one item per line:
- *   "@AppName"            first line: the name shown in bold
- *   "File"                a line without a tab starts a menu
- *   "\tSave\tCtrl+S"      a line with a tab is an item (label, optional shortcut text)
+/* Declare the menus of a window. spec is text, one line each:
+ *   "@AppName"            optional first line; nothing shows it
+ *   "File"                a line that does not start with a tab starts a menu
+ *   "\tSave\tCtrl+S"      a line that starts with a tab is an item: label, then optionally a tab and a shortcut
+ *                         text (shown only: the app acts on its keys)
+ *   "\tSizes\t\tc"        a third field marks an item that can be checked: "c" checked, "u" unchecked
  *   "\t-"                 separator
  *   "\t!Paste\tCtrl+V"    a "!" in front of the label: the item is shown dimmed and cannot be chosen
- * Choosing an item sends WIN_EV_MENU with key = the line's index among the item lines (separators count). */
+ * Choosing an item sends WIN_EV_MENU with key = the line's number among the item lines of spec (separators
+ * count), also when lines before it were left out. Limits (gui/appmenu.h): 7 menus, of which 4 with a title
+ * other than "File", "Window" and "Help" and those titles at most 34 characters together; 12 characters per
+ * title; 20 item lines per menu and 64 in all; a label of 39 bytes and a shortcut text of 15. What goes beyond
+ * is left out. From a process, a spec of 4096 bytes or more is refused as a whole. */
 void win_set_menus(int id, const char *spec);
 /* Windows can be maximized only after the app calls this: it promises to handle WIN_EV_RESIZE. */
 void win_set_resizable(int id);

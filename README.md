@@ -32,6 +32,7 @@ Start with [docs/sdk.md](docs/sdk.md) and [docs/sdk-tutorial.md](docs/sdk-tutori
 | `templates/` | `minimal`, `widgets`, `files`: complete small apps, also the examples |
 | `preview/` | what stands in for SenOS in `senapp preview` |
 | `rust/senkit/` | the toolkit and system bindings; SenOS's own apps use it too |
+| `rust/senvk/`, `tools/venus/senos.h` | Vulkan for senkit apps and its C layer on glibc; `senapp` does not build such an app yet (**Planned**) |
 | `user/` | the C library for apps, start-up code, linker script `app.ld` |
 | `include/`, `arch/*/abi.h`, `audio/dsp_core.h` | the interface between the system and programs ([docs/versioning.md](docs/versioning.md)) |
 | `lib/`, `gui/`, `kernel/` | code built into both the SenOS kernel and apps (strings, drawing, icons, manifests, package format) |
@@ -51,7 +52,8 @@ made there applies here unchanged.
 ## What stays in SenOS
 
 The kernel, drivers, display server and its other headers; the system apps (`rust/c3apps` and their crates); the
-C test programs (`user/tests`); the SSH library and its program side (`lib/ssh`, `user/ssh`, `user/libssh.mk`);
+C test programs (`user/tests`); the SSH library and its program side (`lib/ssh`, `user/ssh`, `user/libssh.mk`), so an app built with the SDK cannot
+use `senkit::ssh`; the Vulkan package with its `libdrm` and test programs (`tools/venus`, `tools/anv`);
 the sample packages; the tools that build images and test them.
 
 ## How SenOS uses this repository

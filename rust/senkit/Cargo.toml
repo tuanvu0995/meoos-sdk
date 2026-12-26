@@ -5,8 +5,4 @@ edition = "2021"
 license = "MIT"
 description = "Kernel bindings and the c3ui toolkit for c3os apps (no_std)"
 
-[features]
-# the apps are built into the kernel (no user processes)
-kernel-apps = []
-
 [dependencies]

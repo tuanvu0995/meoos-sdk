@@ -87,8 +87,14 @@ const struct display *display_open_native(const struct display *early);
 /* A platform that shows something else on the screen first (the boot log of a PC) returns from this when the
  * desktop may have it. The display server calls it once, before its first frame; no such platform: absent. */
 __attribute__((weak)) void platform_screen_wait(void);
+/* The next display server start is to wait: something went wrong before this boot, and its log should be seen */
+__attribute__((weak)) void platform_screen_hold(void);
 /* The same platform gives the screen up at once, to a question that must be seen (gui/splash.c) */
 __attribute__((weak)) void platform_screen_take(void);
+
+/* A native backend that changed what the firmware set up puts it back: before a kexec, a restart or a power-off
+ * (final) and when a fault needs the firmware framebuffer. Does nothing where no such backend runs. */
+void display_restore_firmware(bool final);
 
 /* Weak hook of drivers/video/bootfb.c: see there. */
 const struct display *platform_screen_gate(const struct display *d);

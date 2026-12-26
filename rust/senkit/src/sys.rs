@@ -13,8 +13,6 @@ extern "C" {
     fn kfree(p: *mut c_void);
     fn kprintf(fmt: *const c_char, ...);
     fn console_write(text: *const u8, n: usize);
-    #[cfg(feature = "kernel-apps")]
-    fn task_exit() -> !;
     #[link_name = "exit"]
     fn c_exit(code: c_int) -> !;
     fn task_sleep(ms: u32);
@@ -69,10 +67,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = write!(s, "{}", info);
     unsafe {
         kprintf(b"[rust] app panicked: %s\n\0".as_ptr() as *const c_char, s.as_cstr());
-        #[cfg(not(feature = "kernel-apps"))]
-        c_exit(101);            // the kernel counts this as a crash (proc/exec.c)
-        #[cfg(feature = "kernel-apps")]
-        task_exit()
+        c_exit(101)             // the kernel counts this as a crash (proc/exec.c)
     }
 }
 

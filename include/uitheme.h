@@ -26,7 +26,7 @@
 #define UI_PAD           6      /* inner padding of compact panels (notification toast and history) */
 #define UI_NOTIFY_W     320     /* notification toast and history panel width */
 /* fonts (gfx.h, all fixed-width): title and block text GFX_SMALL (7 px per character), menu and popup text
- * GFX_BODY (8 px per character) */
+ * GFX_BODY (8 px per character). UI_FONT_BAR below is the heavier face of the bar and the titles. */
 
 /* ---- dark palette: muted blue-grey with soft pastel colors (docs/design-system.md, section 3) ---- */
 #define UI_DARK_BG        0xFF2B303Bu   /* window body, title bar */
@@ -115,6 +115,7 @@
 #define UI_DS_SMALL_LINE_H 18   /* small: line height */
 #define UI_DS_LARGE_CELL_W 16   /* large: advance */
 #define UI_DS_LARGE_LINE_H 38   /* large: line height */
+#define UI_FONT_BAR GFX_SEMIBOLD /* top bar, window titles, dock: SemiBold in the small cell */
 
 /* ---- spacing scale: every margin, padding and gap is one of these ---- */
 #define UI_DS_SP0           0

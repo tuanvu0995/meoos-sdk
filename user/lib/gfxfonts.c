@@ -4,13 +4,14 @@
 #include "c3sys.h"
 
 struct font { const void *glyphs; int count; const uint8_t *bits; int ascent, descent, advance; };   /* = struct gfx_font */
-struct font gfx_fonts[4];
+#define FONTS ((int)(sizeof(((struct c3_syspage *)0)->fonts) / sizeof(struct c3_font_info)))
+struct font gfx_fonts[FONTS];
 
 void __c3_gfx_init(void)
 {
     const struct c3_syspage *sp = c3_sys();
     if (sp->magic != C3_SYSPAGE_MAGIC) return;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < FONTS; i++) {
         gfx_fonts[i].glyphs = (const void *)sp->fonts[i].glyphs;
         gfx_fonts[i].bits = (const uint8_t *)sp->fonts[i].bits;
         gfx_fonts[i].count = sp->fonts[i].count;

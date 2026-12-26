@@ -1,0 +1,197 @@
+//! The app's menus as data: what `Ui::menubar` takes, the text the display server gets for it
+//! (`win_set_menus`, include/win.h) and which key press a shortcut text stands for. No system calls, so it
+//! is also tested on the development computer (tools/test-input.sh).
+
+use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[derive(Default)]
+struct Item {
+    label: String,
+    shortcut: String,
+    sep: bool,
+    /// The shortcut also triggers the item; `false`: a widget handles those keys itself.
+    handled: bool,
+    disabled: bool,
+    /// `None`: the item cannot be checked.
+    check: Option<bool>,
+}
+
+/// One menu of an app, built as `Menu::new("File").item("Save", "Ctrl+S").sep().item("Close", "Ctrl+W")` (see
+/// `Ui::menubar`). The system takes 7 menus, "File", "Window" and "Help" included, and 20 lines in one menu,
+/// separators included (docs/ui-guide.md, section 8).
+///
+/// SDK: stable (window)
+pub struct Menu {
+    title: String,
+    items: Vec<Item>,
+}
+
+impl Menu {
+    /// An empty menu.
+    ///
+    /// SDK: stable (window)
+    pub fn new(title: &str) -> Menu {
+        Menu { title: String::from(title), items: Vec::new() }
+    }
+    /// Adds an item. `shortcut`, such as "Ctrl+S", is shown in the menu and also chooses the item.
+    ///
+    /// SDK: stable (window)
+    pub fn item(self, label: &str, shortcut: &str) -> Menu {
+        self.push(label, shortcut, true, None)
+    }
+    /// An item whose shortcut is only displayed (a widget handles the keys itself, e.g. Copy/Paste).
+    ///
+    /// SDK: stable (window)
+    pub fn item_hint(self, label: &str, shortcut: &str) -> Menu {
+        self.push(label, shortcut, false, None)
+    }
+    /// Adds an item with a check mark in front of it while `on`.
+    ///
+    /// SDK: stable (window)
+    pub fn check(self, label: &str, shortcut: &str, on: bool) -> Menu {
+        self.push(label, shortcut, true, Some(on))
+    }
+    /// Says whether the item added last can be chosen; one that cannot is dimmed and its shortcut does nothing.
+    ///
+    /// SDK: stable (window)
+    pub fn enabled(mut self, on: bool) -> Menu {
+        if let Some(i) = self.items.last_mut() {
+            i.disabled = !on;
+        }
+        self
+    }
+    /// Adds a divider.
+    ///
+    /// SDK: stable (window)
+    pub fn sep(mut self) -> Menu {
+        self.items.push(Item { sep: true, ..Item::default() });
+        self
+    }
+
+    fn push(mut self, label: &str, shortcut: &str, handled: bool, check: Option<bool>) -> Menu {
+        let (label, shortcut) = (String::from(label), String::from(shortcut));
+        self.items.push(Item { label, shortcut, handled, check, ..Item::default() });
+        self
+    }
+}
+
+/// An item as the app refers to it: "Menu/Item", with the shortcut that triggers it ("" = none). A separator
+/// and a disabled item have an empty path, so nothing matches them.
+pub struct Entry {
+    pub path: String,
+    pub shortcut: String,
+}
+
+/// The description for `win_set_menus`, and one entry per item line in the same order: `WIN_EV_MENU` reports
+/// the line's number.
+pub fn describe(app: &str, menus: &[Menu]) -> (String, Vec<Entry>) {
+    let mut spec = String::from("@");
+    spec.push_str(app);
+    spec.push('\n');
+    let mut entries = Vec::new();
+    for m in menus {
+        spec.push_str(&m.title);
+        spec.push('\n');
+        for i in &m.items {
+            spec.push('\t');
+            if i.disabled {
+                spec.push('!');
+            }
+            spec.push_str(if i.sep { "-" } else { &i.label });
+            if !i.shortcut.is_empty() || i.check.is_some() {
+                spec.push('\t');
+                spec.push_str(&i.shortcut);
+            }
+            if let Some(on) = i.check {
+                spec.push_str(if on { "\tc" } else { "\tu" });
+            }
+            spec.push('\n');
+            let mut e = Entry { path: String::new(), shortcut: String::new() };
+            if !i.sep && !i.disabled {
+                e.path = alloc::format!("{}/{}", m.title, i.label);
+                if i.handled {
+                    e.shortcut = i.shortcut.clone();
+                }
+            }
+            entries.push(e);
+        }
+    }
+    (spec, entries)
+}
+
+/// Is `k` the key press that the shortcut text names? The form is `[Ctrl+][Alt+][Shift+]key`, the key being
+/// one character, `F1`..`F12`, `Delete`, `Insert`, `Enter`, `Home`, `End`, `PgUp` or `PgDn`. The modifiers
+/// must be exactly those. A character needs Ctrl or Alt: without one it is typed text, not a shortcut.
+pub fn shortcut_matches(shortcut: &str, k: Key) -> bool {
+    let (mut name, mut mods) = (shortcut, 0);
+    for (prefix, bit) in [("Ctrl+", MOD_CTRL), ("Alt+", MOD_ALT), ("Shift+", MOD_SHIFT)] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            name = rest;
+            mods |= bit;
+        }
+    }
+    if k.mods & (MOD_CTRL | MOD_ALT | MOD_SHIFT) != mods {
+        return false;
+    }
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return mods & (MOD_CTRL | MOD_ALT) != 0 && k.code == c.to_ascii_lowercase() as u32;
+    }
+    let code = match name {
+        "Delete" => key::DELETE,
+        "Insert" => key::INSERT,
+        "Enter" => key::ENTER,
+        "Home" => key::HOME,
+        "End" => key::END,
+        "PgUp" => key::PGUP,
+        "PgDn" => key::PGDN,
+        _ => match name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+            Some(n @ 1..=12) => key::F1 + n - 1,
+            _ => return false,
+        },
+    };
+    k.code == code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(code: u32, mods: u8) -> Key {
+        Key { code, mods }
+    }
+
+    #[test]
+    fn shortcuts_need_exactly_their_modifiers() {
+        let s = press('s' as u32, MOD_CTRL);
+        assert!(shortcut_matches("Ctrl+S", s));
+        assert!(!shortcut_matches("Ctrl+Shift+S", s));
+        assert!(!shortcut_matches("Ctrl+S", press('s' as u32, MOD_CTRL | MOD_SHIFT)));
+        assert!(shortcut_matches("Ctrl+Shift+S", press('s' as u32, MOD_CTRL | MOD_SHIFT)));
+        assert!(shortcut_matches("Ctrl++", press('+' as u32, MOD_CTRL)));
+    }
+
+    #[test]
+    fn named_keys() {
+        assert!(shortcut_matches("Delete", press(key::DELETE, 0)));
+        assert!(shortcut_matches("F2", press(key::F1 + 1, 0)));
+        assert!(shortcut_matches("Alt+Enter", press(key::ENTER, MOD_ALT)));
+        assert!(!shortcut_matches("F13", press(key::F1 + 12, 0)));
+        assert!(!shortcut_matches("", press(key::F1, 0)));
+        assert!(!shortcut_matches("s", press('s' as u32, 0)));
+    }
+
+    #[test]
+    fn description_and_entries_line_up() {
+        let file = Menu::new("File").item("Save", "Ctrl+S").sep().item("Print", "Ctrl+P").enabled(false);
+        let view = Menu::new("View").check("Sizes", "", true).check("Dates", "", false).item_hint("Copy", "Ctrl+C");
+        let (spec, entries) = describe("App", &[file, view]);
+        assert_eq!(spec, "@App\nFile\n\tSave\tCtrl+S\n\t-\n\t!Print\tCtrl+P\nView\n\tSizes\t\tc\n\tDates\t\tu\n\tCopy\tCtrl+C\n");
+        assert_eq!(entries.len(), 6);
+        assert_eq!((entries[0].path.as_str(), entries[0].shortcut.as_str()), ("File/Save", "Ctrl+S"));
+        assert!(entries[1].path.is_empty() && entries[2].path.is_empty() && entries[2].shortcut.is_empty());
+        assert_eq!((entries[5].path.as_str(), entries[5].shortcut.as_str()), ("View/Copy", ""));
+    }
+}

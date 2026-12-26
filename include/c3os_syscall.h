@@ -283,7 +283,7 @@ struct c3_syspage {
     uint32_t reserved;
     int32_t  screen_w, screen_h;
     uint32_t gui;                           /* a display server is running */
-    struct c3_font_info fonts[4];           /* the shared font atlas (user addresses) */
+    struct c3_font_info fonts[5];           /* the shared font atlas (user addresses) */
 };
 
 /* errno values (Linux's) */

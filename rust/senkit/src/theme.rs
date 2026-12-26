@@ -27,6 +27,8 @@ pub const SP7: i32 = t::DS_SP7;
 /// decides them (a column of 10 characters is `10 * CELL_W` wide).
 pub const CELL_W: i32 = t::DS_CELL_W;
 pub const SMALL_CELL_W: i32 = t::DS_SMALL_CELL_W;
+/// The face of window titles: SemiBold in the small cell.
+pub const FONT_BAR: crate::gfx::Font = t::FONT_BAR;
 
 // ---- borders and radii ----
 /// Every outline and separator.

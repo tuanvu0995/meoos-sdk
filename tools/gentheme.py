@@ -29,7 +29,11 @@ def rust():
            "#![allow(dead_code)]", ""]
     for name, value in tokens():
         value = value.replace("UI_", "")
-        if value.startswith("{"):
+        if value.startswith("GFX_"):                 # a face of include/gfx.h: the same variant of senkit's Font
+            face = {"GFX_BODY": "Body", "GFX_BOLD": "Bold", "GFX_SMALL": "Small", "GFX_LARGE": "Large",
+                    "GFX_SEMIBOLD": "SemiBold"}[value]
+            out.append(f"pub const {name}: crate::gfx::Font = crate::gfx::Font::{face};")
+        elif value.startswith("{"):
             items = [v.strip() for v in value.strip("{} ").split(",")]
             out.append(f"pub const {name}: [u32; {len(items)}] = [{', '.join(items)}];")
         elif re.fullmatch(r"0x[0-9A-Fa-f]+u", value):

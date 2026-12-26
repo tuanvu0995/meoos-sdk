@@ -109,6 +109,8 @@ pub enum CloseReason {
     Restart,
 }
 
+pub use crate::menumodel::Menu;
+use crate::menumodel;
 pub use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 
 /// Colors, the spacing scale and control sizes live in one file: `theme.rs`.
@@ -183,43 +185,6 @@ pub enum Icon {
     NewFolder,
     /// With `Up`, the two buttons that move a row in a list.
     Down,
-}
-
-/// One menu of the top bar, built as `Menu::new("File").item("Save", "Ctrl+S").sep().item("Close", "Ctrl+W")` (see
-/// `Ui::menubar`).
-///
-/// SDK: stable (window)
-pub struct Menu {
-    title: String,
-    items: Vec<(String, String, bool, bool)>, // label, shortcut text, separator, handled-by-menu
-}
-
-impl Menu {
-    /// An empty menu.
-    ///
-    /// SDK: stable (window)
-    pub fn new(title: &str) -> Menu {
-        Menu { title: String::from(title), items: Vec::new() }
-    }
-    /// Adds an item. `shortcut`, such as "Ctrl+S", is shown in the menu and also chooses the item.
-    ///
-    /// SDK: stable (window)
-    pub fn item(mut self, label: &str, shortcut: &str) -> Menu {
-        self.items.push((String::from(label), String::from(shortcut), false, true));
-        self
-    }
-    /// An item whose shortcut is only displayed (a widget handles the keys itself, e.g. Copy/Paste).
-    pub fn item_hint(mut self, label: &str, shortcut: &str) -> Menu {
-        self.items.push((String::from(label), String::from(shortcut), false, false));
-        self
-    }
-    /// Adds a divider.
-    ///
-    /// SDK: stable (window)
-    pub fn sep(mut self) -> Menu {
-        self.items.push((String::new(), String::new(), true, false));
-        self
-    }
 }
 
 /// One row of `list`: an icon (`Icon::{None, Folder, File, Text, App, Up}`), a text and a detail shown small at the
@@ -634,9 +599,8 @@ pub struct Ui {
     flat: bool,
     // menu bar
     menu_spec: String,
-    menu_paths: Vec<(String, Option<char>)>,
+    menu_entries: Vec<menumodel::Entry>,
     menu_click: Option<String>,
-    custom_menu: bool,
     // control
     quit: bool,
     intercept: bool,
@@ -931,18 +895,17 @@ impl Ui {
             EV_OPEN => self.open_req = crate::sys::take_open(),
             EV_WINDOWS => self.windows_changed = true, // not input
             EV_THEME => theme::refresh(), // the frame that follows draws with the new colors; not input
-            EV_MENU => self.menu_click = self.menu_paths.get(e.key as usize).map(|p| p.0.clone()).filter(|p| !p.is_empty()),
+            EV_MENU => self.menu_click = self.menu_entries.get(e.key as usize).map(|m| m.path.clone()).filter(|p| !p.is_empty()),
             _ => {}
         }
     }
 
     // ------------------------------------------------------------------ app control
-    /// Declares the app's menus in the system's top bar; `app` is the bold name. Call it first in the closure,
-    /// every time.
+    /// Declares the app's menus (`Menu` says what the system takes); `app` names the app and is not shown. Call it
+    /// first in the closure, every time: it only talks to the system when the menus change.
     ///
     /// SDK: stable (window)
     pub fn menubar(&mut self, app: &str, menus: &[Menu]) {
-        self.custom_menu = true;
         self.set_menus(app, menus);
     }
 
@@ -950,28 +913,8 @@ impl Ui {
         if self.app_name != app {
             self.app_name = String::from(app);
         }
-        let mut spec = String::new();
-        spec.push('@');
-        spec.push_str(app);
-        spec.push('\n');
-        let mut paths: Vec<(String, Option<char>)> = Vec::new();
-        for m in menus {
-            spec.push_str(&m.title);
-            spec.push('\n');
-            for (label, sc, sep, handled) in &m.items {
-                spec.push('\t');
-                spec.push_str(if *sep { "-" } else { label });
-                if !sc.is_empty() {
-                    spec.push('\t');
-                    spec.push_str(sc);
-                }
-                spec.push('\n');
-                let letter = if *handled { sc.strip_prefix("Ctrl+").and_then(|r| r.chars().next()).map(|c| c.to_ascii_lowercase()) } else { None };
-                let path = if *sep { String::new() } else { alloc::format!("{}/{}", m.title, label) };
-                paths.push((path, letter));
-            }
-        }
-        self.menu_paths = paths;
+        let (spec, entries) = menumodel::describe(app, menus);
+        self.menu_entries = entries;
         if spec != self.menu_spec {
             let mut z: Vec<u8> = Vec::from(spec.as_bytes());
             z.push(0);
@@ -990,7 +933,8 @@ impl Ui {
         if self.menu_click.as_deref() == Some(path) {
             return true;
         }
-        self.menu_paths.iter().any(|(p, l)| p == path && l.map(|c| self.ctrl_key(c)).unwrap_or(false))
+        let pressed = |shortcut: &str| self.key.is_some_and(|k| menumodel::shortcut_matches(shortcut, k));
+        self.menu_entries.iter().any(|m| m.path == path && pressed(&m.shortcut))
     }
 
     /// Behave as if the close button was pressed (honors `intercept_close`).
@@ -2812,8 +2756,8 @@ impl Ui {
         }
         if self.focusable(id) {
             match self.widget_key() {
-                Some(k) if k.mods == 0 && k.code == key::LEFT => *value = (*value - 1).max(0),
-                Some(k) if k.mods == 0 && k.code == key::RIGHT => *value = (*value + 1).min(100),
+                Some(k) if k.plain() && k.code == key::LEFT => *value = (*value - 1).max(0),
+                Some(k) if k.plain() && k.code == key::RIGHT => *value = (*value + 1).min(100),
                 _ => {}
             }
             self.focus_ring(&r, RADIUS, false);
@@ -4191,8 +4135,8 @@ impl Ui {
         for (i, color) in [red(), yellow(), line()].into_iter().enumerate() {
             self.surf.rrect(dot.x + i as i32 * FORM_DOT_STEP, dot.y, FORM_DOT, FORM_DOT, FORM_DOT / 2, color);
         }
-        let tw = text_width(Font::Small, window);
-        self.surf.text(Font::Small, x + (w - tw) / 2, y + (FORM_BAR_H - font_height(Font::Small)) / 2, window, fg());
+        let tw = text_width(FONT_BAR, window);
+        self.surf.text(FONT_BAR, x + (w - tw) / 2, y + (FORM_BAR_H - font_height(FONT_BAR)) / 2, window, fg());
         self.surf.border(x, y, w, h, WIN_RADIUS, BORDER, accent_line());
         self.surf.text(Font::Bold, x + DIALOG_PAD + BORDER, y + FORM_BAR_H + DIALOG_PAD + (CTRL_H - font_height(Font::Bold)) / 2,
             &fit_text(Font::Bold, title, w - 2 * DIALOG_PAD), fg());
@@ -4992,9 +4936,8 @@ impl Window {
             row: None,
             reserve: 0,
             menu_spec: String::new(),
-            menu_paths: Vec::new(),
+            menu_entries: Vec::new(),
             menu_click: None,
-            custom_menu: false,
             quit: false,
             intercept: false,
             animate: false,

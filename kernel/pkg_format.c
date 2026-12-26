@@ -59,6 +59,9 @@ bool pkg_helper_name_ok(const char *name)
     return helper_name_rule(name, slen(name, PKG_ID_MAX));
 }
 
+/* Data packages have ids of their own, so that the id alone says where a package is installed. */
+bool pkg_id_language(const char *id) { return starts(id, PKG_LANG_PREFIX) && id[sizeof(PKG_LANG_PREFIX) - 1]; }
+
 /* The programs of the system image that are apps to a user, and the names they are shown under. The image itself knows
  * program names only; its services, examples and test programs are not here. */
 static const struct { const char *id, *name; } system_apps[] = {
@@ -142,7 +145,7 @@ int pkg_check_header(const struct pkg_header *h, uint32_t file_size, int native_
     if (h->magic != PKG_MAGIC || h->format != PKG_FORMAT) return PKG_E_FORMAT;
     if (h->arch != native_arch) return PKG_E_ARCH;
     if (h->total_size != file_size || file_size > PKG_MAX_SIZE) return PKG_E_FORMAT;
-    if (h->flags != 0 && h->flags != PKG_HF_DEPS && h->flags != PKG_HF_SYSAPP) return PKG_E_FORMAT;
+    if (h->flags != 0 && h->flags != PKG_HF_DEPS && h->flags != PKG_HF_SYSAPP && h->flags != PKG_HF_DATA) return PKG_E_FORMAT;
     if (h->flags == PKG_HF_SYSAPP && h->nfiles != 2) return PKG_E_FORMAT;
     if (!h->nfiles || h->nfiles > PKG_MAX_FILES) return PKG_E_FORMAT;
     if (file_size < sizeof(*h) + (uint32_t)h->nfiles * sizeof(struct pkg_file) + PKG_SIG_LEN) return PKG_E_FORMAT;
@@ -153,6 +156,10 @@ int pkg_check_header(const struct pkg_header *h, uint32_t file_size, int native_
     if (!h->vcode || pkg_parse_version(h->version) != h->vcode || h->color > 0xFFFFFFu) return PKG_E_FORMAT;
     for (size_t i = 0; h->glyph[i]; i++) if (!(h->glyph[i] >= 'a' && h->glyph[i] <= 'z')) return PKG_E_FORMAT;
     for (size_t i = 0; i < sizeof(h->reserved); i++) if (h->reserved[i]) return PKG_E_FORMAT;
+    /* the "lang-" ids and the data flag go together: an app cannot take such an id, data cannot take another */
+    bool data = h->flags == PKG_HF_DATA;
+    if (data != pkg_id_language(h->id) || starts(h->id, PKG_LANG_PREFIX) != data) return PKG_E_ID;
+    if (data && (h->nfiles != 1 || h->glyph[0] || h->color)) return PKG_E_DATA;
     return PKG_OK;
 }
 
@@ -187,6 +194,7 @@ void pkg_scan_init(struct pkg_scan *s, const struct pkg_header *h)
     s->library = false;
     s->sysapp = h->flags == PKG_HF_SYSAPP;
     s->entry = 0;
+    s->data = h->flags == PKG_HF_DATA;
 }
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -225,6 +233,13 @@ int pkg_scan_entry(struct pkg_scan *s, const struct pkg_file *f)
     if (!s->files || s->left < sizeof(*f)) return PKG_E_FORMAT;
     s->files--;
     s->left -= (uint32_t)sizeof(*f);
+    if (s->data) {                                                    /* this one file, by this very name */
+        if (!text_ok(f->path, sizeof(f->path), false) || !same(f->path, PKG_LANG_FILE) || f->size > PKG_LANG_MAX)
+            return PKG_E_DATA;
+        if (f->size > s->left) return PKG_E_FORMAT;
+        s->left -= f->size;
+        return PKG_OK;
+    }
     if (!text_ok(f->path, sizeof(f->path), false) || !pkg_path_ok(f->path)) return PKG_E_PATH;
     if (same(f->path, PKG_INFO_NAME)) return PKG_E_PATH;
     if (slen(f->path, sizeof(f->path)) > s->path_max) return PKG_E_PATHLEN;
@@ -262,7 +277,7 @@ int pkg_scan_entry(struct pkg_scan *s, const struct pkg_file *f)
 int pkg_scan_end(const struct pkg_scan *s)
 {
     if (s->files || s->left || (s->with_deps && !s->deps_read)) return PKG_E_FORMAT;
-    return s->exec || s->library ? PKG_OK : PKG_E_EXEC;
+    return s->exec || s->library || s->data ? PKG_OK : PKG_E_EXEC;
 }
 
 /* The next word of [*at, stop) into out: false at the end of the line or if it does not fit */
@@ -490,6 +505,7 @@ const char *pkg_strerror(int err)
     case PKG_E_SOURCE:    return "it was installed from another source";
     case PKG_E_REPO_LIST: return "the repository's list is not accepted";
     case PKG_E_APP_TABLE: return "no room in the permission table";
+    case PKG_E_DATA:      return "not a valid language package";
     }
     return "unknown error";
 }

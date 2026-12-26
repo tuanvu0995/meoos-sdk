@@ -69,6 +69,17 @@ struct drm_prime_handle { uint32_t handle, flags; int32_t fd; };
 #define DRM_IOCTL_PRIME_HANDLE_TO_FD    GPU_IOWR(DRM_NR_PRIME_HANDLE_TO_FD, struct drm_prime_handle)
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE    GPU_IOWR(DRM_NR_PRIME_FD_TO_HANDLE, struct drm_prime_handle)
 
+/* ioctl() of a buffer's descriptor: its fences as a sync file, or a sync file's fences onto it. Numbers and
+ * layout of Linux's dma-buf.h (NOTICE.md). */
+struct dma_buf_sync_file { uint32_t flags; int32_t fd; };   /* fd: out for export, in for import */
+#define DMA_BUF_SYNC_READ       (1u << 0)
+#define DMA_BUF_SYNC_WRITE      (1u << 1)
+#define DMA_BUF_SYNC_RW         (DMA_BUF_SYNC_READ | DMA_BUF_SYNC_WRITE)
+#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE \
+    (3u << 30 | (uint32_t)sizeof(struct dma_buf_sync_file) << 16 | (uint32_t)'b' << 8 | 2u)
+#define DMA_BUF_IOCTL_IMPORT_SYNC_FILE \
+    (1u << 30 | (uint32_t)sizeof(struct dma_buf_sync_file) << 16 | (uint32_t)'b' << 8 | 3u)
+
 /* ---- syncobjs (drivers with GPU_FEATURE_SYNCOBJ) ---- */
 #define DRM_NR_SYNCOBJ_CREATE           0xbf
 #define DRM_NR_SYNCOBJ_DESTROY          0xc0
@@ -138,11 +149,38 @@ struct drm_test_features { uint64_t features; };
 struct drm_test_cache { uint32_t handle, cache; };
 #define DRM_IOCTL_TEST_SET_CACHE GPU_IOW(DRM_NR_TEST_SET_CACHE, struct drm_test_cache)
 
+/* Test builds only: a submission on the buffers of 'handles', used as 'flags' say (GPU_HOLD_* of include/gpu.h),
+ * that signals when DRM_IOCTL_TEST_SIGNAL names its slot, or when the file is closed. Out: its sync file, how
+ * many unsignalled fences it waits for and, with GPU_TEST_WAIT, what that wait answered. With GPU_TEST_KEEP the
+ * close leaves it pending, as a device that is still working does, and any file can signal it. */
+#define GPU_TEST_FENCES         4       /* per file, not yet signalled */
+#define GPU_TEST_HELD           4       /* buffers one of them names */
+#define GPU_TEST_KEPT           2       /* GPU_TEST_KEEP fences in the system; their slots are GPU_TEST_FENCES up */
+#define GPU_TEST_WAIT           1u
+#define GPU_TEST_KEEP           2u
+#define DRM_NR_TEST_FENCE       0x3b
+#define DRM_NR_TEST_SIGNAL      0x3c
+struct drm_test_fence {
+    uint64_t handles, flags;            /* two arrays of 'count' uint32_t */
+    uint32_t count, mode;               /* GPU_TEST_WAIT, GPU_TEST_KEEP */
+    int32_t fd, waited;
+    uint32_t slot, deps;
+};
+struct drm_test_signal { uint32_t slot, pad; };
+#define DRM_IOCTL_TEST_FENCE    GPU_IOWR(DRM_NR_TEST_FENCE, struct drm_test_fence)
+#define DRM_IOCTL_TEST_SIGNAL   GPU_IOW(DRM_NR_TEST_SIGNAL, struct drm_test_signal)
+
 /* ---- i915 (Intel): numbers and layouts of Linux's i915_drm.h (NOTICE.md) ---- */
 #define I915_NR_GETPARAM            0x46
 #define I915_NR_GEM_CREATE          0x5b
+#define I915_NR_GEM_EXECBUFFER2     0x69
+#define I915_NR_GET_RESET_STATS     0x72
+#define I915_NR_GEM_CREATE_EXT      0x7c
 #define I915_NR_GEM_MMAP_OFFSET     0x64
+#define I915_NR_GEM_CONTEXT_CREATE  0x6d
+#define I915_NR_GEM_CONTEXT_DESTROY 0x6e
 #define I915_NR_GEM_CONTEXT_GETPARAM 0x74
+#define I915_NR_GEM_CONTEXT_SETPARAM 0x75
 #define I915_NR_QUERY               0x79
 
 struct drm_i915_getparam { int32_t param; uint32_t pad; uint64_t value; };  /* value: where to write an int */
@@ -164,8 +202,26 @@ struct drm_i915_getparam { int32_t param; uint32_t pad; uint64_t value; };  /* v
 #define I915_PARAM_PXP_STATUS                   58
 #define I915_PARAM_HAS_CONTEXT_FREQ_HINT        59
 
-#define I915_CONTEXT_PARAM_GTT_SIZE 3
+#define I915_CONTEXT_PARAM_GTT_SIZE             0x3
+#define I915_CONTEXT_PARAM_PRIORITY             0x6
+#define I915_CONTEXT_PARAM_RECOVERABLE          0x8
+#define I915_CONTEXT_PARAM_VM                   0x9
+#define I915_CONTEXT_PARAM_ENGINES              0xa
+#define I915_CONTEXT_PARAM_PROTECTED_CONTENT    0xd
 struct drm_i915_gem_context_param { uint32_t ctx_id, size; uint64_t param, value; };
+#define I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS    (1u << 0)
+#define I915_CONTEXT_CREATE_FLAGS_SINGLE_TIMELINE   (1u << 1)
+#define I915_CONTEXT_CREATE_EXT_SETPARAM            0
+struct drm_i915_gem_context_create { uint32_t ctx_id, pad; };
+struct drm_i915_gem_context_create_ext { uint32_t ctx_id, flags; uint64_t extensions; };
+struct drm_i915_gem_context_destroy { uint32_t ctx_id, pad; };
+struct i915_user_extension { uint64_t next_extension; uint32_t name, flags, rsvd[4]; };
+struct drm_i915_gem_context_create_ext_setparam {
+    struct i915_user_extension base;
+    struct drm_i915_gem_context_param param;
+};
+struct i915_engine_class_instance { uint16_t engine_class, engine_instance; };
+struct i915_context_param_engines { uint64_t extensions; };          /* struct i915_engine_class_instance follow */
 
 #define I915_ENGINE_CLASS_RENDER    0
 #define I915_ENGINE_CLASS_COPY      1
@@ -201,6 +257,50 @@ struct drm_i915_query_memory_regions { uint32_t num_regions, rsvd[3]; };      /*
 
 struct drm_i915_gem_create { uint64_t size; uint32_t handle, pad; };       /* size: rounded up on return */
 
+#define I915_GEM_CREATE_EXT_MEMORY_REGIONS      0
+#define I915_GEM_CREATE_EXT_PROTECTED_CONTENT   1
+#define I915_GEM_CREATE_EXT_SET_PAT             2
+struct drm_i915_gem_create_ext { uint64_t size; uint32_t handle, flags; uint64_t extensions; };
+struct drm_i915_gem_memory_class_instance { uint16_t memory_class, memory_instance; };
+struct drm_i915_gem_create_ext_memory_regions {
+    struct i915_user_extension base;
+    uint32_t pad, num_regions;
+    uint64_t regions;
+};
+struct drm_i915_reset_stats { uint32_t ctx_id, flags, reset_count, batch_active, batch_pending, pad; };
+
+struct drm_i915_gem_exec_object2 {
+    uint32_t handle, relocation_count;
+    uint64_t relocs_ptr, alignment, offset, flags, rsvd1, rsvd2;
+};
+#define EXEC_OBJECT_WRITE                   (1u << 2)
+#define EXEC_OBJECT_SUPPORTS_48B_ADDRESS    (1u << 3)
+#define EXEC_OBJECT_PINNED                  (1u << 4)
+#define EXEC_OBJECT_ASYNC                   (1u << 6)
+#define EXEC_OBJECT_CAPTURE                 (1u << 7)
+struct drm_i915_gem_execbuffer2 {
+    uint64_t buffers_ptr;
+    uint32_t buffer_count, batch_start_offset, batch_len, DR1, DR4, num_cliprects;
+    uint64_t cliprects_ptr, flags, rsvd1, rsvd2;
+};
+#define I915_EXEC_RING_MASK         0x3f
+#define I915_EXEC_DEFAULT           0
+#define I915_EXEC_RENDER            1
+#define I915_EXEC_BLT               3
+#define I915_EXEC_NO_RELOC          (1u << 11)
+#define I915_EXEC_HANDLE_LUT        (1u << 12)
+#define I915_EXEC_BATCH_FIRST       (1u << 18)
+#define I915_EXEC_FENCE_ARRAY       (1u << 19)
+#define I915_EXEC_USE_EXTENSIONS    (1u << 21)
+struct drm_i915_gem_exec_fence { uint32_t handle, flags; };
+#define I915_EXEC_FENCE_WAIT        (1u << 0)
+#define I915_EXEC_FENCE_SIGNAL      (1u << 1)
+#define DRM_I915_GEM_EXECBUFFER_EXT_TIMELINE_FENCES     0
+struct drm_i915_gem_execbuffer_ext_timeline_fences {
+    struct i915_user_extension base;
+    uint64_t fence_count, handles_ptr, values_ptr;
+};
+
 #define I915_MMAP_OFFSET_WC         1
 #define I915_MMAP_OFFSET_WB         2
 #define I915_MMAP_OFFSET_UC         3
@@ -214,6 +314,18 @@ struct drm_i915_gem_mmap_offset {
 #define DRM_IOCTL_I915_QUERY            GPU_IOWR(I915_NR_QUERY, struct drm_i915_query)
 #define DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM \
     GPU_IOWR(I915_NR_GEM_CONTEXT_GETPARAM, struct drm_i915_gem_context_param)
+#define DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM \
+    GPU_IOWR(I915_NR_GEM_CONTEXT_SETPARAM, struct drm_i915_gem_context_param)
+#define DRM_IOCTL_I915_GEM_CONTEXT_CREATE \
+    GPU_IOWR(I915_NR_GEM_CONTEXT_CREATE, struct drm_i915_gem_context_create)
+#define DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT \
+    GPU_IOWR(I915_NR_GEM_CONTEXT_CREATE, struct drm_i915_gem_context_create_ext)
+#define DRM_IOCTL_I915_GEM_CONTEXT_DESTROY \
+    GPU_IOW(I915_NR_GEM_CONTEXT_DESTROY, struct drm_i915_gem_context_destroy)
+#define DRM_IOCTL_I915_GEM_EXECBUFFER2 \
+    GPU_IOW(I915_NR_GEM_EXECBUFFER2, struct drm_i915_gem_execbuffer2)
+#define DRM_IOCTL_I915_GET_RESET_STATS  GPU_IOWR(I915_NR_GET_RESET_STATS, struct drm_i915_reset_stats)
+#define DRM_IOCTL_I915_GEM_CREATE_EXT   GPU_IOWR(I915_NR_GEM_CREATE_EXT, struct drm_i915_gem_create_ext)
 #define DRM_IOCTL_I915_GEM_CREATE       GPU_IOWR(I915_NR_GEM_CREATE, struct drm_i915_gem_create)
 #define DRM_IOCTL_I915_GEM_MMAP_OFFSET  GPU_IOWR(I915_NR_GEM_MMAP_OFFSET, struct drm_i915_gem_mmap_offset)
 

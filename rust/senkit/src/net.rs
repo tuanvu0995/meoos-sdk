@@ -167,7 +167,6 @@ extern "C" {
     fn c3_shutdown(fd: c_int, how: c_int) -> c_int;
     fn c3_sock_close(fd: c_int) -> c_int;
     fn c3_resolve(host: *const core::ffi::c_char, ip: *mut u32) -> c_int;
-    #[cfg(not(feature = "kernel-apps"))]
     fn c3_sock_nonblock(fd: c_int, on: c_int) -> c_int;
 }
 
@@ -284,7 +283,6 @@ impl TcpStream {
     /// Connect, waiting at most `ms` milliseconds (`NetError::Timeout`). 0, and any value above the TCP
     /// stack's own limit of about 10 s, waits as long as the stack does. `Io(1)` or `Io(13)` when the program
     /// may not use the network.
-    #[cfg(not(feature = "kernel-apps"))]
     pub fn connect_timeout(ip: [u8; 4], port: u16, ms: u32) -> Result<TcpStream, NetError> {
         let fd = unsafe { c3_socket(SOCK_STREAM) };
         if fd < 0 {
@@ -365,7 +363,6 @@ impl TcpStream {
     }
 }
 
-#[cfg(not(feature = "kernel-apps"))]
 impl crate::poll::Pollable for TcpStream {
     fn poll_fd(&self) -> c_int {
         self.fd

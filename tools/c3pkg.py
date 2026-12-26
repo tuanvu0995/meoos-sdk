@@ -8,6 +8,8 @@
     c3pkg.py build --key <key file> --conf <package.conf> --elf <app.elf> [--files <dir>] [--arch aarch64] -o <out>
     c3pkg.py build --key <vendor key> --conf <package.conf> --elf <app.elf> --record <app.sys> [--arch ...] -o <out>
                                                        a system app update: the two files and nothing else
+    c3pkg.py build --key <vendor key> --conf <package.conf> --data <language.conf> [--arch ...] -o <out>
+                                                       a language package: id "lang-<name>", that one file, no program
     c3pkg.py info <package>                            print what a package contains
     c3pkg.py icon <icon source> -o <out.c3icon>        turn an icon drawn as text into the binary icon format
 
@@ -104,10 +106,14 @@ def check_helpers(files, arch):
             die("%s is not a 64-bit little-endian %s program" % (p, arch))
 
 
-CONF_KEYS = ("id", "name", "version", "icon", "glyph", "color", "shared-library", "abi", "depends")
+CONF_KEYS = ("id", "name", "version", "icon", "glyph", "color", "shared-library", "abi", "depends",
+             "command-line")
 CONF_IGNORED = ("permissions", "instances")            # consumed by the SDK build (ELF note), not by the package
 RESERVED_IDS = ("dev-", "file-")                        # development builds and loose programs (kernel/pkg_format.c)
 TASKS_NAME, TASKS_MAX, PERIOD_MIN, PERIOD_MAX = "app.tasks", 4, 60, 31 * 86400     # include/pkg.h
+CLI_NAME = "app.cli"                                                              # PKG_CLI_NAME in include/pkg.h
+FLAG_DATA = 4                                                                     # PKG_HF_DATA in include/pkg.h
+LANG_PREFIX, LANG_FILE, LANG_MAX = "lang-", "language.conf", 32 * 1024           # PKG_LANG_*
 JIT_NAME = "app.jit"                                                              # include/sandbox.h
 
 
@@ -222,6 +228,14 @@ def is_library(conf):
     return conf.get("shared-library") == "yes"
 
 
+def is_command_line(conf):
+    if conf.get("command-line", "no") not in ("yes", "no"):
+        die("command-line is yes or no")
+    if conf.get("command-line") == "yes" and is_library(conf):
+        die("a library is not a command-line program")
+    return conf.get("command-line") == "yes"
+
+
 def deps_file(conf):
     """The content of app.deps, or b"" for an app that is no library and needs none."""
     needs = depends_list(conf)
@@ -274,6 +288,10 @@ def read_conf(path):
     return conf
 
 
+def is_language(pid):
+    return pid.startswith(LANG_PREFIX) and len(pid) > len(LANG_PREFIX)
+
+
 def check_meta(conf):
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", conf["id"]):
         die("id must be 1-31 characters of a-z, 0-9 and '-': %r" % conf["id"])
@@ -296,9 +314,18 @@ def pack(conf, files, seed, arch="aarch64", check=True):
     if check:
         check_meta(conf)
         paths = [p for p, _ in files]
+        if is_language(conf["id"]):
+            if paths != [LANG_FILE]:
+                die("a language package holds %s and nothing else" % LANG_FILE)
+            if len(files[0][1]) > LANG_MAX or files[0][1][:4] == b"\x7fELF":
+                die("%s is a text file of at most %d bytes" % (LANG_FILE, LANG_MAX))
+            if any(conf.get(k) for k in ("glyph", "color", "icon", "depends", "shared-library", "command-line")):
+                die("a language package has an id, a name and a version, nothing else")
+        elif conf["id"].startswith(LANG_PREFIX):
+            die("ids starting with %s are for language packages: %r" % (LANG_PREFIX, conf["id"]))
         if library and any(p in paths for p in ("app.elf", ICON_NAME, TASKS_NAME)):
             die("a library has no app.elf, icon or tasks")
-        if not library and "app.elf" not in paths:
+        if not library and not is_language(conf["id"]) and "app.elf" not in paths:
             die("a package needs app.elf")
         check_helpers(files, arch)
         if len(files) > MAX_FILES:
@@ -317,14 +344,17 @@ def pack(conf, files, seed, arch="aarch64", check=True):
                 die("conflicting file paths: %r" % p)
             seen.add(p)
         elf = dict(files).get("app.elf")
-        if not library and (elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", elf, 16) != (2, ARCHS[arch][1])):
+        if not library and not is_language(conf["id"]) and (elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", elf, 16) != (2, ARCHS[arch][1])):
             die("app.elf is not a 64-bit little-endian %s executable (ET_EXEC)" % arch)
     vcode = conf.get("_vcode") if "_vcode" in conf else parse_version(conf["version"])
     total = conf.get("_total", HEADER.size + sum(ENTRY.size + len(d) for _, d in files) + SIG_LEN)
     if check and total > MAX_SIZE:
         die("package too large")
+    language = is_language(conf["id"])
+    if language:
+        flags = FLAG_DATA
     head = HEADER.pack(MAGIC, conf.get("_format", FORMAT), conf.get("_arch", ARCHS[arch][0]), total, len(files), conf.get("_flags", flags), vcode,
-                       int(conf.get("color", "5a78a0"), 16), conf["id"].encode(), conf["name"].encode(),
+                       int(conf.get("color", "000000" if language else "5a78a0"), 16), conf["id"].encode(), conf["name"].encode(),
                        conf["version"].encode(), conf.get("glyph", "").encode(), b"")
     out = [head]
     for p, d in files:
@@ -401,7 +431,7 @@ def cmd_build(args):
     opt = {"--arch": "aarch64"}
     while args:
         k = args.pop(0)
-        if k not in ("--key", "--conf", "--elf", "--files", "--record", "--arch", "-o") or not args:
+        if k not in ("--key", "--conf", "--elf", "--data", "--files", "--record", "--arch", "-o") or not args:
             die("build: bad or incomplete argument %r (run c3pkg.py without arguments for help)" % k)
         opt[k] = args.pop(0)
     for k in ("--key", "--conf", "-o"):
@@ -410,6 +440,14 @@ def cmd_build(args):
     if opt["--arch"] not in ARCHS:
         die("unknown architecture %r (known: %s)" % (opt["--arch"], ", ".join(ARCHS)))
     conf = read_conf(opt["--conf"])
+    if "--data" in opt:
+        if any(k in opt for k in ("--elf", "--files", "--record")):
+            die("build: --data is the only content of a language package")
+        if not is_language(conf["id"]):
+            die("build: --data needs an id %s<name>" % LANG_PREFIX)
+        data = pack(conf, [(LANG_FILE, open(opt["--data"], "rb").read())], load_seed(opt["--key"]), opt["--arch"])
+        write_package(opt, conf, data, 1)
+        return
     if "--record" in opt:
         if "--elf" not in opt or "--files" in opt:
             die("build: --record goes with --elf and without --files")
@@ -435,6 +473,8 @@ def cmd_build(args):
                     die("%s is made from package.conf, it cannot be in --files" % TASKS_NAME)
                 if n == JIT_NAME and d == root:
                     die("%s is made from package.conf, it cannot be in --files" % JIT_NAME)
+                if n == CLI_NAME and d == root:
+                    die("%s is made from package.conf, it cannot be in --files" % CLI_NAME)
                 if n == ICON_NAME and d == root and conf.get("icon"):
                     die("the icon is given twice: 'icon' in package.conf and %s in --files" % ICON_NAME)
                 full = os.path.join(d, n)
@@ -445,6 +485,8 @@ def cmd_build(args):
     jit = jit_list(conf, [p for p, _ in files])
     if jit:
         files.append((JIT_NAME, jit))
+    if is_command_line(conf):
+        files.append((CLI_NAME, b"command-line\n"))
     deps = deps_file(conf)
     if deps:
         files.append((DEPS_NAME, deps))

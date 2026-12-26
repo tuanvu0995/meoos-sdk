@@ -74,7 +74,7 @@ extern "C" {
     fn vfs_rename_at(dir: c_int, name: *const c_char, to_dir: c_int, to_name: *const c_char) -> c_int;
     fn vfs_link_text_at(dir: c_int, name: *const c_char, buf: *mut u8, max: c_int) -> c_int;
     fn vfs_folder_read(dir: c_int, entries: *mut VDirent, max: c_int) -> c_int;
-    // POSIX names (user/lib/fs.c; kernel/noproc.c where apps run in the kernel): offsets are 64-bit
+    // POSIX names (user/lib/fs.c): offsets are 64-bit
     fn lseek(fd: c_int, off: i64, whence: c_int) -> i64;
 }
 
@@ -1130,14 +1130,12 @@ pub struct File(c_int);
 
 impl File {
     /// The descriptor, for `process::Stdio::File`.
-    #[cfg(not(feature = "kernel-apps"))]
     pub(crate) fn raw(&self) -> c_int {
         self.0
     }
 
     /// The file that the program which started this one passed as descriptor `number`
     /// (`process::Command::pass`). Take each number once: dropping the `File` closes it.
-    #[cfg(not(feature = "kernel-apps"))]
     pub fn inherited(number: i32) -> File {
         File(number)
     }

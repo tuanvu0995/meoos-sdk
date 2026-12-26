@@ -256,11 +256,7 @@ impl Ui {
         // without memory for a buffer the frame stays undrawn, and the next wake tries again
         self.drawing = draw && self.attach();
         self.begin();
-        self.custom_menu = false;
         f(self);
-        if !self.custom_menu && self.menu_item("File/Close") {
-            self.request_close();
-        }
         self.end();
     }
 

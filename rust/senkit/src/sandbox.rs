@@ -495,7 +495,6 @@ pub fn prompt_answer(serial: u32, answer: Option<bool>) {
 /// A terminal the program was started on is closed by the call (input reads as empty, output is discarded);
 /// lines for the system log still arrive. `Err` holds the errno: 16 (busy) when a folder, a socket, a file open
 /// for writing, a mixer or a recording stream is open; nothing has changed then.
-#[cfg(not(feature = "kernel-apps"))]
 pub fn restrict_player() -> Result<(), i32> {
     extern "C" {
         fn sbx_restrict_player() -> c_int;

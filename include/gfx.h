@@ -38,8 +38,8 @@ void gfx_blit(struct gfx_surface *dst, int dx, int dy, const struct gfx_surface 
 /* Text. UTF-8 in; y is the top of the line box (gfx_font_height tall). Returns the pixel width drawn.
  * Every face is fixed-width: each character, also one the atlas lacks (drawn as '?'), advances by
  * gfx_font_advance pixels, so the width of a text is its character count times that advance.
- * Faces: body 8 px advance, bold 8, small 7, large 16. All have ASCII, Latin-1, Latin Extended-A and Vietnamese. */
-enum { GFX_BODY = 0, GFX_BOLD, GFX_SMALL, GFX_LARGE, GFX_FONT_COUNT };
+ * Faces: body 8 px advance, bold 8, small 7, large 16, semibold 7. All have ASCII, Latin-1, Latin Extended-A and Vietnamese. */
+enum { GFX_BODY = 0, GFX_BOLD, GFX_SMALL, GFX_LARGE, GFX_SEMIBOLD, GFX_FONT_COUNT };
 int  gfx_text(struct gfx_surface *s, int font, int x, int y, const char *utf8, uint32_t color);
 int  gfx_text_n(struct gfx_surface *s, int font, int x, int y, const char *utf8, int bytes, uint32_t color);
 int  gfx_text_width(int font, const char *utf8);

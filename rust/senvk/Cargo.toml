@@ -1,0 +1,14 @@
+[package]
+name = "senvk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vulkan for senkit apps of c3os: ash on the loader of the package sen-vulkan, and a window (docs/vulkan-package.md)"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Vulkan bindings (MIT OR Apache-2.0). Without its features: no std, and no libloading
+ash = { version = "=0.38.0", default-features = false }
+senkit = { path = "../senkit" }

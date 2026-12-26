@@ -96,6 +96,8 @@ pub enum Font {
     Bold = 1,
     Small = 2,
     Large = 3,
+    /// The small face's cell in a heavier weight. Name it by use: `theme_tokens::FONT_BAR`.
+    SemiBold = 4,
 }
 
 impl Surface {

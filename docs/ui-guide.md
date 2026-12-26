@@ -117,7 +117,7 @@ Consequences worth knowing:
   tells them apart and `ui.hold_close(text)` says what keeps the window open ([lifecycle.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/lifecycle.md)).
   A panic or a `kill` only removes that app and its window.
 - One instance: `ui.open_requested()` gives the argument of a second start of the app, for one frame
-  (`open_requested_path()` when it names a file, `open_requested_args()` for all of several arguments). Never drop unsaved work for it. An app with
+  (`open_requested_path()` when it names a file, `open_requested_from()` for the argument as given with the caller's folder, `open_requested_args()` for all of several arguments). Never drop unsaved work for it. An app with
   `multiple_instances` calls `ui.set_document(path)` so that a file is not opened twice
   ([apps.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/apps.md#one-instance)).
 - Drawing goes to a back buffer; only finished rows are copied to the window, so nothing half drawn is shown.
@@ -311,9 +311,9 @@ Text fields and the text area have a right-click menu of their own (Cut, Copy, P
 area also Undo and Redo; a password field never cuts or copies). Items that cannot be used are dim. A right
 click does not move the caret.
 
-**No window menus.** The design has no menu strip under the title bar: an app calls
-`ui.menubar("Name", &[])` and makes every action reachable by a toolbar button, a right-click menu or a
-key (`ui.ctrl_key('s')`), as Files and Editor do.
+**Window menus.** The system apps declare none yet: they call `ui.menubar("Name", &[])` and make every action
+reachable by a toolbar button, a right-click menu or a key (`ui.ctrl_key('s')`), as Files and Editor do.
+How to declare menus is in [section 8](#8-menus-theme-and-settings).
 
 Modal widgets (`dialog`, `prompt`, `progress_dialog`, `popup_menu`) are called **last** in the frame, only
 while they should show. While one is open the widgets under it receive no input and menu shortcuts are
@@ -409,31 +409,45 @@ anything; `sys::launch(line)` takes a command line of the app's own text only; c
 
 `ui.canvas()` returns a `gfx::Surface` with `blit` (a picture of the app's own; the version number it takes
 must change when the pixels do), anti-aliased `rrect`, `border`, `circle`, `line`,
-alpha-blended `fill`, `text(Font::{Body,Bold,Small,Large}, ..)` and `clip`.
-Colors are `0xAARRGGBB` (`gfx::rgb`, `gfx::rgba`). Text is UTF-8 in Inter (Latin, Latin Extended and the
+alpha-blended `fill`, `text(Font::{Body,Bold,Small,Large}, ..)` and `clip`. Window titles use `theme::FONT_BAR`.
+Colors are `0xAARRGGBB` (`gfx::rgb`, `gfx::rgba`). Text is UTF-8 in JetBrains Mono (Latin, Latin Extended and the
 Vietnamese range); regenerate or extend the glyph atlas with `tools/genfont.py` (SIL OFL font).
 
 C code can use the same thing directly: `include/gfx.h` (drawing) and `include/win.h` (windows:
 `win_create`, `win_surface`, `win_present`, `win_wait` ...); see `gui/app_gtest.c` for a 30-line C
 example. The kernel has no floating point, so all of it is integer math.
 
-## 8. Menu bar, theme and settings
+## 8. Menus, theme and settings
 
-The bar at the top belongs to the display server: **c3os** menu (System Settings, Applications, Task Manager,
-Restart, Shut Down), the focused app's name and menus, **Window** (lists and raises windows), and on the right the
-memory figure and the clock. An app declares its menus every frame, first thing in the closure:
+An app declares its menus every frame, first thing in the closure. The display server draws them (today in a
+strip under the window's title bar) and tells the app which item was chosen:
 
 ```rust
 ui.menubar("Editor", &[
-    Menu::new("File").item("Open", "Ctrl+O").item("Save", "Ctrl+S").sep().item("Close", "Ctrl+W"),
+    Menu::new("File").item("Open", "Ctrl+O").item("Save", "Ctrl+S").enabled(changed),
     Menu::new("Edit").item_hint("Copy", "Ctrl+C"),      // hint: shortcut shown only (the widget handles it)
+    Menu::new("View").check("Line numbers", "Ctrl+Shift+L", numbers),
 ]);
 if ui.menu_item("File/Save") { /* chosen from the menu, or Ctrl+S pressed */ }
 ```
 
-Without a `menubar` call an app gets a default **File ▸ Close**. Use `item_hint` for shortcuts that a widget
-handles itself (Ctrl+C in a text field), so the menu does not take the key away from it. Colors come from
-`ui::theme` (section 4); `settings::*` reads and writes any setting, see [settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/settings.md).
+| `Menu` method | The item |
+|---|---|
+| `item(label, shortcut)` | the toolkit also triggers it when the shortcut is pressed |
+| `item_hint(label, shortcut)` | the shortcut is only shown: for keys a widget handles itself (Ctrl+C in a text field), so that the menu does not take them a second time |
+| `check(label, shortcut, on)` | has a check mark while `on`; the app keeps the state |
+| `enabled(on)` | applies to the item added last: disabled it is dimmed, and its shortcut does nothing |
+| `sep()` | a separator |
+
+A shortcut is written `[Ctrl+][Alt+][Shift+]key`, the key being one character, `F1` to `F12`, `Delete`,
+`Insert`, `Enter`, `Home`, `End`, `PgUp` or `PgDn`. The pressed modifiers must be exactly those, and a single
+character needs Ctrl or Alt.
+
+Limits: 4 menus besides "File", "Window" and "Help", their titles 34 characters together and 12 each; 20 lines
+per menu, separators included, and 64 in all; a label of 39 bytes. What goes beyond is left out.
+
+Colors come from `ui::theme` (section 4); `settings::*` reads and writes any setting, see
+[settings.md](https://github.com/tuanvu0995/SenOS/blob/main/docs/settings.md).
 
 ## 9. Keyboard and text (for app authors)
 

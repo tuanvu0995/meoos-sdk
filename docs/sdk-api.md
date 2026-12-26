@@ -140,17 +140,20 @@ All label and text arguments of widgets are `&str`.
 <!-- api: ui:window -->
 | Item | Meaning |
 |---|---|
+| `ui::Menu` | One menu of an app, built as `Menu::new("File").item("Save", "Ctrl+S").sep().item("Close", "Ctrl+W")` (see `Ui::menubar`). The system takes 7 menus, "File", "Window" and "Help" included, and 20 lines in one menu, separators included ([ui-guide.md](ui-guide.md), section 8). |
+| `ui::Menu::new(title: &str) -> Menu` | An empty menu. |
+| `menu.item(label: &str, shortcut: &str) -> Menu` | Adds an item. `shortcut`, such as "Ctrl+S", is shown in the menu and also chooses the item. |
+| `menu.item_hint(label: &str, shortcut: &str) -> Menu` | An item whose shortcut is only displayed (a widget handles the keys itself, e.g. Copy/Paste). |
+| `menu.check(label: &str, shortcut: &str, on: bool) -> Menu` | Adds an item with a check mark in front of it while `on`. |
+| `menu.enabled(on: bool) -> Menu` | Says whether the item added last can be chosen; one that cannot is dimmed and its shortcut does nothing. |
+| `menu.sep() -> Menu` | Adds a divider. |
 | `ui::MOD_SHIFT: u8 = 1` | The Shift bit of `Key::mods`. |
 | `ui::MOD_CTRL: u8 = 2` | The Control bit of `Key::mods`. |
 | `ui::MOD_ALT: u8 = 4` | The Alt bit of `Key::mods`. |
 | `ui::key::{BACKSPACE, TAB, ENTER, ESC, DELETE, LEFT, RIGHT, UP, DOWN, HOME, END, PGUP, PGDN, INSERT, F1}` | Special keys (values above 0xFF; a printable key is the ASCII code of its unshifted character). |
 | `ui::Key { code: u32, mods: u8 }` | A key press, as `Ui::key_pressed` returns it (`ui::Key`). |
 | `ui::CloseReason::{Close, SignOut, Shutdown, Restart}` | Why the window was asked to close (`WIN_CLOSE_*`). The system sets it; an app cannot.<br>`Close`: The window only: its close button, or `Ui::request_close`.<br>`SignOut`: The user is logging out.<br>`Shutdown`: The machine is being switched off.<br>`Restart`: The machine is restarting. |
-| `ui::Menu` | One menu of the top bar, built as `Menu::new("File").item("Save", "Ctrl+S").sep().item("Close", "Ctrl+W")` (see `Ui::menubar`). |
-| `ui::Menu::new(title: &str) -> Menu` | An empty menu. |
-| `menu.item(label: &str, shortcut: &str) -> Menu` | Adds an item. `shortcut`, such as "Ctrl+S", is shown in the menu and also chooses the item. |
-| `menu.sep() -> Menu` | Adds a divider. |
-| `ui.menubar(app: &str, menus: &[Menu])` | Declares the app's menus in the system's top bar; `app` is the bold name. Call it first in the closure, every time. |
+| `ui.menubar(app: &str, menus: &[Menu])` | Declares the app's menus (`Menu` says what the system takes); `app` names the app and is not shown. Call it first in the closure, every time: it only talks to the system when the menus change. |
 | `ui.menu_item(path: &str) -> bool` | True when the menu item `path` ("Menu/Item", for example "File/Save") was chosen or its shortcut pressed. |
 | `ui.no_capture(on: bool)` | Call in every frame that draws something secret outside a password field (which does it on its own): the window is kept out of thumbnails from before this frame reaches the screen, and until a frame without the secret has been shown. |
 | `ui.close()` | Closes the window after this call of the closure: `run` returns. |
