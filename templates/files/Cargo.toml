@@ -1,0 +1,23 @@
+# Created with SenOS App SDK {{sdk_version}}, interface version {{abi_version}}.
+[package]
+name = "{{id}}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# `.sdk` is a link to the SDK root that `senapp` creates and refreshes on every build.
+sensdk = { path = ".sdk/sensdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[workspace]
+# the SDK is linked into this directory; it is not part of the app
+exclude = [".sdk"]
