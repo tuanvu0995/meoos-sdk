@@ -1,6 +1,6 @@
 # {{name}}
 
-A to-do list: a toolbar with a text field and buttons, a switch, a list, a status bar and a confirmation dialog. Made with the MeoOS App SDK (`meoapp new --template widgets`).
+A to-do list: app menus, a toolbar with a text field and buttons, a switch, a list, a status bar and a confirmation dialog. Made with the MeoOS App SDK (`meoapp new --template widgets`).
 
 This folder is your project: change anything, and publish it under the licence you choose (no licence file is
 included). The template code it started from is under the MIT licence (Copyright (c) 2026 Pixalab Team) and may

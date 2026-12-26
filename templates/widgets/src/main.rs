@@ -1,6 +1,6 @@
 //! {{name}}: a to-do list, laid out as the standard app window of the design system (docs/design-system.md,
-//! section 9): a toolbar, the content, a status bar. Shows text input, toolbar buttons, a switch, a list and
-//! a confirmation dialog.
+//! section 9): a toolbar, the content, a status bar. Shows app menus, text input, toolbar buttons, a switch, a
+//! list and a confirmation dialog.
 #![no_std]
 #![no_main]
 
@@ -18,6 +18,19 @@ fn main(_args: Vec<String>) {
 
     ui::run("{{name}}", 420, 340, |ui| {
         ui.reserve_bottom(ui::theme::STATUS_BAR_H); // room for the status bar at the end
+
+        // Menus are declared first, every frame. The system adds "Close window" and "Quit" to "File", and the
+        // "Window" and "Help" menus. A shortcut also chooses its item (docs/ui-guide.md, section 8).
+        ui.menubar("{{name}}", &[
+            Menu::new("File").item("Clear all", "Ctrl+Shift+K").enabled(!tasks.is_empty()),
+            Menu::new("View").check("Hide finished", "Ctrl+H", hide_done),
+        ]);
+        if ui.menu_item("File/Clear all") {
+            confirm_clear = true;
+        }
+        if ui.menu_item("View/Hide finished") {
+            hide_done = !hide_done;
+        }
 
         ui.intercept_close(true); // closing is decided below (docs/lifecycle.md)
 

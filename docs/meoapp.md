@@ -36,8 +36,8 @@ time it has settled: the picture shows the result.
 mouse and keyboard, light or dark, the accent color, a clipboard of its own and files. `--data DIR` is the folder
 that stands in for `/`: the app's data folder is `DIR/data/apps/<id>`, the home folder `DIR/home/preview`; no
 permissions are checked. It has no network,
-processes, permissions or title bar and menus of MeoOS: an app that calls one of these does not link yet, and
-the linker names the missing function. Design: [sdk-design.md](sdk-design.md), "Preview on the Mac".
+processes, permissions or title bar of MeoOS: an app that calls one of these does not link yet, and
+the linker names the missing function. App menus are accepted but not drawn; their shortcuts still work. Design: [sdk-design.md](sdk-design.md), "Preview on the Mac".
 
 ## How to work with a running app
 

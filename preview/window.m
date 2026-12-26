@@ -423,6 +423,8 @@ int win_set_over(int id, int base)
 
 void win_screen_size(int *w, int *h) { *w = 800; *h = 600; }
 void win_text_input(int id, int mode) {}
+/* the app's menus are not drawn here; the toolkit handles their shortcuts itself */
+void win_set_menus(int id, const char *spec) {}
 int win_take_open(char *out, int max) { return 0; }
 
 /* the clipboard is the preview's own: the Mac's is not touched */

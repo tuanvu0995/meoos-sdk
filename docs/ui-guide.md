@@ -419,8 +419,9 @@ example. The kernel has no floating point, so all of it is integer math.
 
 ## 8. Menus, theme and settings
 
-An app declares its menus every frame, first thing in the closure. The display server draws them (today in a
-strip under the window's title bar) and tells the app which item was chosen:
+An app declares its menus every frame, first thing in the closure. The display server draws them in the top
+bar while the window has the focus and tells the app which item was chosen. The `widgets` template
+(`meoapp new --template widgets`) is a complete example. `Menu` comes with `meosdk::prelude`.
 
 ```rust
 ui.menubar("Editor", &[
@@ -442,6 +443,9 @@ if ui.menu_item("File/Save") { /* chosen from the menu, or Ctrl+S pressed */ }
 A shortcut is written `[Ctrl+][Alt+][Shift+]key`, the key being one character, `F1` to `F12`, `Delete`,
 `Insert`, `Enter`, `Home`, `End`, `PgUp` or `PgDn`. The pressed modifiers must be exactly those, and a single
 character needs Ctrl or Alt.
+
+The system adds its own items after the app's: "Close window" and "Quit" in "File", and the "Window" and
+"Help" menus. Do not declare those yourself.
 
 Limits: 4 menus besides "File", "Window" and "Help", their titles 34 characters together and 12 each; 20 lines
 per menu, separators included, and 64 in all; a label of 39 bytes. What goes beyond is left out.
