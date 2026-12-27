@@ -4,7 +4,7 @@ Everything needed to write apps for [MeoOS](https://github.com/tuanvu0995/MeoOS)
 Rust crate `meosdk`, app templates, and the C library and headers every app links against. MIT licence.
 
 ```sh
-git clone git@github.com:tuanvu0995/meoos-sdk.git
+git clone https://github.com/tuanvu0995/meoos-sdk.git
 cd meoos-sdk
 export PATH="$PATH:$PWD"
 meoapp doctor            # what is installed, and a fix for what is not
