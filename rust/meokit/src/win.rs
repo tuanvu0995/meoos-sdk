@@ -67,6 +67,9 @@ pub const POPUP: u32 = 8;
 /// `WIN_F_BOTTOM`: the desktop's window, under all others and covering the screen below the top bar. At most
 /// one at a time; for programs of the system image only.
 pub const BOTTOM: u32 = 16;
+/// `WIN_F_TITLE_TABS`: tabs in the title bar (`ui::run_with_title_tabs`). The client area begins at the top of
+/// the frame, so every size includes the bar.
+pub const TITLE_TABS: u32 = 256;
 /// `WIN_POS_AUTO`.
 const POS_AUTO: i32 = i32::MIN;
 /// `WIN_EV_MOVE`: the user finished dragging the window; the event's `x`, `y` is its new position.

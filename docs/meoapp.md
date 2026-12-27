@@ -37,7 +37,8 @@ mouse and keyboard, light or dark, the accent color, a clipboard of its own and 
 that stands in for `/`: the app's data folder is `DIR/data/apps/<id>`, the home folder `DIR/home/preview`; no
 permissions are checked. It has no network,
 processes, permissions or title bar of MeoOS: an app that calls one of these does not link yet, and
-the linker names the missing function. App menus are accepted but not drawn; their shortcuts still work. Design: [sdk-design.md](sdk-design.md), "Preview on the Mac".
+the linker names the missing function. App menus are accepted but not drawn; their shortcuts still work. A window with tabs in its title bar
+([ui-guide.md](ui-guide.md#tabs-in-the-title-bar)) draws its tabs below the Mac's title bar: the system's bar is not drawn. Design: [sdk-design.md](sdk-design.md), "Preview on the Mac".
 
 ## How to work with a running app
 

@@ -39,7 +39,7 @@ An app runs on a MeoOS with the same interface version as the SDK that built it.
 
 | SDK | interface version | MeoOS |
 |---|---|---|
-| `main` (0.1.0, in development) | 1 | the development tree of MeoOS 1; no release yet |
+| `main` (0.1.0, in development) | 5 | the development tree of MeoOS 1; no release yet |
 
 A new row is added when a release branch is cut.
 

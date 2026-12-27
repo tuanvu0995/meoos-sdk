@@ -37,6 +37,7 @@ pub mod size;
 pub mod ssh;
 pub mod sys;
 pub mod theme_tokens;
+pub mod titletabs;        // tabs in the title bar; `Ui::title_tabs` shows them
 pub mod textmodel;
 pub mod theme;
 pub mod tz;

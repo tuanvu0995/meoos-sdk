@@ -139,7 +139,8 @@
                                        11 = win_present_rect (arg: x, arg2: y, then w and h): only this part changed;
                                        12 = returns 1 when the window is minimized, else 0;
                                        13 = win_hold_close (arg: const char *text);
-                                       14 = win_set_no_capture (arg: 1 or 0) */
+                                       14 = win_set_no_capture (arg: 1 or 0),
+                                       18 = win_set_tabs_width (arg: pixels; a window made with WIN_F_TITLE_TABS) */
 #define C3_win_create_ex    0x101F  /* (const struct win_opts *opts, struct c3_surface *out): window id; -EINVAL for a
                                        size outside WIN_OPTS_MIN..WIN_OPTS_MAX, an unknown flag or option */
 #define C3_clip_set         0x1016  /* (const char *text, n): 0, or -EACCES (not the focused app, too large, not UTF-8) */

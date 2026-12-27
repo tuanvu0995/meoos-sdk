@@ -118,6 +118,12 @@ enum {
                                No frame, no cell in the bar, never moved, resized or raised; x, y, w, h are
                                ignored. It gets the keyboard focus only when it is clicked. There is at most
                                one at a time, and only a system process (or kernel code) may make it */
+    WIN_F_TITLE_TABS = 256, /* tabs in the title bar (docs/ui-guide.md, "Tabs in the title bar"): the client area
+                               begins at the top of the frame, so every size of this window includes the 26 rows of
+                               the bar. The system draws the bar; of those rows it shows and sends input for only a
+                               strip from column 64, as wide as win_set_tabs_width says, always leaving the last 48
+                               columns free. In full screen there is no bar. Not with a flag above; such a window is
+                               never a question (win_set_over) or a trusted one */
 };
 #define WIN_POS_AUTO  (-0x7FFFFFFF - 1)    /* x or y: the server picks the place, as for win_create */
 #define WIN_OPTS_MIN  32          /* bytes: the first version of struct win_opts */
@@ -248,6 +254,12 @@ int  win_set_document(int id, const char *path);
  * gone). */
 #define WIN_HOLD_MAX 96             /* bytes, with the terminating 0 */
 int  win_hold_close(int id, const char *text);
+/* WIN_F_TITLE_TABS: the width in pixels of the app's strip in the title bar; 0, the start, gives the app none of
+ * the bar and the window's title is shown. A narrower strip applies at once, a wider one with the window's next
+ * present: set the width, then present. 0, or -1 (window gone, or made without the flag). */
+int  win_set_tabs_width(int id, int width);
+/* Whether the window covers the screen now (docs/gui.md, "Full screen"). */
+bool win_is_fullscreen(int win);
 void win_screen_size(int *w, int *h);
 #ifndef C3_USER
 /* Kernel only, for system_shutdown() (kernel/power.c, which has empty stand-ins for a build without a display

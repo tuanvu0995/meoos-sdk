@@ -422,6 +422,14 @@ int win_set_over(int id, int base)
 }
 
 void win_screen_size(int *w, int *h) { *w = 800; *h = 600; }
+/* Tabs in the title bar: the preview does not draw the system's bar. The app's own tabs show in the top rows of
+ * the window, under the Mac's title bar; the width told is ignored. Nothing is ever full screen. */
+int win_set_tabs_width(int id, int width)
+{
+    (void)width;
+    return find(id) ? 0 : -1;
+}
+bool win_is_fullscreen(int id) { return false; }
 void win_text_input(int id, int mode) {}
 /* the app's menus are not drawn here; the toolkit handles their shortcuts itself */
 void win_set_menus(int id, const char *spec) {}

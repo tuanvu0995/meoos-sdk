@@ -405,6 +405,39 @@ apps: `sys::launch_args("editor", &[path])`, which quotes every argument so that
 as a command and reports a line that would be too long for the launch call (159 bytes) instead of starting
 anything; `sys::launch(line)` takes a command line of the app's own text only; console: `println!`.
 
+### Tabs in the title bar
+
+**Experimental.** A window with tabs carries them in its title bar. Open it with `ui::run_with_title_tabs` (the
+height is that below the bar), keep one `ui::TitleTabs` for the window, and call `Ui::title_tabs` first in every
+frame with the list and the active index. The app owns the list: the widget only says what the user did.
+
+```rust
+let mut strip = TitleTabs::default();
+ui::run_with_title_tabs("Editor", 720, 400, move |ui| {
+    let tabs: Vec<Tab> = docs.iter().map(|d| Tab::new(&d.name)).collect();
+    match ui.title_tabs(&mut strip, &tabs, active) {
+        TabsEvent::Select(i) => active = i,          // also a choice from the list behind the arrow
+        TabsEvent::Close(i) => { /* remove it, or ask first */ }
+        TabsEvent::New => { /* add one */ }
+        TabsEvent::Move { from, to } => { /* move it */ }
+        TabsEvent::Mute(i) => { /* mute or unmute its sound */ }
+        TabsEvent::Menu { tab, x, y } => { /* the app's own menu for it: Ui::popup_menu */ }
+        _ => {}
+    }
+});
+```
+
+A `Tab` has a title, a 12 pixel picture (an icon by name or the app's own pixels), `loading` (a still clock: a
+spinner would keep the machine awake) and `sound`. The list behind the arrow is the widget's own (a dropdown's
+list has no pictures): it closes on a click beside it or Esc, and Up, Down and Enter choose in it. `Ui::title_tabs_with` takes a function that draws one tab
+from a `TabLook`, for an app that wants another shape; system apps do not use it. In full screen the widget draws
+nothing. How the system shares the bar with the app: [gui.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/gui.md#tabs-in-the-title-bar). The sample is
+`rust/c3apps/src/apps/tabsdemo.rs` in MeoOS.
+
+**In `meoapp preview`** the system's bar is not drawn: the window has the Mac's own title bar, and below it the
+top 26 rows hold the app's tabs, at the columns they have in MeoOS; the space at the left, where MeoOS has the
+window buttons, stays empty. The bar as a whole can only be seen in MeoOS (`meoapp run`).
+
 ## 7. Drawing yourself and the C API
 
 `ui.canvas()` returns a `gfx::Surface` with `blit` (a picture of the app's own; the version number it takes

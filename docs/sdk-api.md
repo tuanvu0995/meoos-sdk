@@ -194,6 +194,16 @@ Whatever this page does not list: for example `tabs`, `graph`, `swatches`, `side
 `id_skip`, `clicked_right`, `draw_icon`, the field `Ui::now`, and everything about focus beyond `autofocus`.
 They are reachable because the whole toolkit is re-exported; they are not part of the SDK's promise.
 
+### Tabs in the title bar (experimental)
+
+| Item | What it does |
+|---|---|
+| `ui::run_with_title_tabs(title, w, h, f) -> bool` | `ui::run` for a window with tabs in its title bar; `h` is the height below the bar. |
+| `ui.title_tabs(&mut TitleTabs, &[Tab], active) -> TabsEvent` | Shows the tabs; call it first in every frame. |
+| `ui.title_tabs_with(.., draw)` | The same with a function of the app that draws one tab from a `TabLook`. |
+
+Rules and an example: [ui-guide.md](ui-guide.md#tabs-in-the-title-bar). The interface may still change.
+
 ## `theme`: dark or light, and the accent color (stable)
 
 <!-- api: theme -->

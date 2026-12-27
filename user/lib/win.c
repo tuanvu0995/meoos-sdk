@@ -128,13 +128,22 @@ void win_set_min_size(int id, int w, int h) { SC4(C3_win_ctl, id, 10, w, h); }
 bool win_minimized(int id)
 {
     struct win_rect r;
-    return SC3(C3_win_ctl, id, 5, &r) > 0;
+    long state = SC3(C3_win_ctl, id, 5, &r);
+    return state > 0 && (state & 1);
+}
+/* In the same answer, which a restricted player may ask for */
+bool win_is_fullscreen(int id)
+{
+    struct win_rect r;
+    long state = SC3(C3_win_ctl, id, 5, &r);
+    return state > 0 && (state & 2);
 }
 int win_raise(int id)
 {
     long r = SC2(C3_win_ctl, id, 9);
     return r >= 0 ? 0 : r == -C3_EPERM ? WIN_ERR_PERM : -1;
 }
+int  win_set_tabs_width(int id, int width) { return SC3(C3_win_ctl, id, 18, width) < 0 ? -1 : 0; }
 int  win_hold_close(int id, const char *text) { return SC3(C3_win_ctl, id, 13, text ? text : "") < 0 ? -1 : 0; }
 void win_set_title(int id, const char *title) { SC2(C3_win_set_title, id, title); }
 void win_set_menus(int id, const char *spec) { SC2(C3_win_set_menus, id, spec); }

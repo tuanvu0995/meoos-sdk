@@ -36,6 +36,8 @@ mod layout;
 mod scroll;
 mod tools;
 mod area;
+mod title_tabs;
+pub use title_tabs::{run_with_title_tabs, Tab, TabArea, TabColors, TabLook, TabPicture, TabSound, TabsEvent, TitleTabs, MAX_TABS};
 pub use tools::Pointer;
 pub use crate::layoutmodel::Size;
 pub use area::{Area, Track};
@@ -65,6 +67,7 @@ extern "C" {
     fn win_wait(id: i32, ev: *mut RawEvent, timeout_ms: u32) -> i32;
     fn win_set_title(id: i32, title: *const u8);
     fn win_set_menus(id: i32, spec: *const u8);
+    fn win_is_fullscreen(id: i32) -> bool;
     fn win_set_resizable(id: i32);
     fn win_set_min_size(id: i32, w: i32, h: i32);
     fn win_hold_close(id: i32, text: *const u8) -> i32;
@@ -521,6 +524,8 @@ pub struct Ui {
     /// The open dropdown list, and the choice made in it for its dropdown to pick up.
     drop: Option<DropList>,
     drop_pick: Option<(u32, usize)>,
+    /// The open list of all title bar tabs (`ui/title_tabs.rs`).
+    tab_list: Option<title_tabs::TabList>,
     /// The open context menu of a text widget, and the item chosen in it for its widget to carry out.
     text_menu: Option<TextMenu>,
     text_menu_pick: Option<(u32, usize)>,
@@ -748,6 +753,7 @@ impl Ui {
 
     fn end(&mut self) {
         self.drop_list();
+        self.tab_list_frame();
         self.text_menu_frame();
         if let Some(h) = self.held.take() {
             self.mouse = h.mouse; // the dialog was closed by the app: drop the input, keep the pointer
@@ -888,6 +894,7 @@ impl Ui {
                     self.mouse_down = false;
                     // open lists and menus go, nothing chosen (popup_menu dismisses the app's own)
                     self.drop = None;
+                    self.tab_list = None;
                     self.text_menu = None;
                 }
             }
@@ -907,6 +914,11 @@ impl Ui {
     /// SDK: stable (window)
     pub fn menubar(&mut self, app: &str, menus: &[Menu]) {
         self.set_menus(app, menus);
+    }
+
+    /// Whether the window covers the screen now (the tab strip draws nothing then).
+    fn is_fullscreen(&self) -> bool {
+        unsafe { win_is_fullscreen(self.win) }
     }
 
     fn set_menus(&mut self, app: &str, menus: &[Menu]) {
@@ -4884,6 +4896,7 @@ impl Window {
             form_note: None,
             drop: None,
             drop_pick: None,
+            tab_list: None,
             text_menu: None,
             text_menu_pick: None,
             scroll: 0,
