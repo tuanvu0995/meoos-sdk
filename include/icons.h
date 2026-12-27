@@ -9,7 +9,8 @@
  * info out apps mem box net bin; for players and lists: video play pause prev next full unfull sub note disc person heart
  * shuffle repeat repeat1 mute queue plus clock bars close zip; mouse pic; for the picture viewer and editor: zin zout fit rotl
  * rotr fliph flipv undo redo pen line arrow rect oval text blur link down; for the clipboard history: pin;
- * for notes: dots sticky newfolder; for a warning: warn; the privacy signs: cam mic screen.
+ * for notes: dots sticky newfolder; for a warning: warn; the privacy signs: cam mic screen; for chat: smile attach
+ * reply ticks (sent and read) belloff (muted; mute is the speaker), and info.
  * An unknown name draws nothing.
  * Icon buttons show their icon at 10 px: icon10() has those of SMALL_ICONS in tools/design/genicons.py.
  * The file icons files, edit, key, note, zip, pic and bin, which stand for a file or folder on the desktop and
