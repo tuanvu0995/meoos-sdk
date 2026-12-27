@@ -38,7 +38,7 @@ Start with [docs/sdk.md](docs/sdk.md) and [docs/sdk-tutorial.md](docs/sdk-tutori
 | `include/`, `arch/*/abi.h`, `audio/dsp_core.h` | the interface between the system and programs ([docs/versioning.md](docs/versioning.md)) |
 | `lib/`, `gui/`, `kernel/` | code built into both the MeoOS kernel and apps (strings, drawing, icons, manifests, package format) |
 | `arch/*/user.mk`, `library.mk`, `Makefile` | how programs are compiled; builds `libc3.a` |
-| `tools/` | package tool (`c3pkg.py`, `c3sign.py`), interface lock, generators of icons, font, pictures and theme |
+| `tools/` | package tool (`c3pkg.py`, `c3sign.py`, `c3icon.py`), interface lock, generators of icons, font, pictures and theme |
 | `third_party/` | Monocypher and licence texts |
 
 `user/`, `lib/`, `gui/`, `kernel/`, `include/` and `rust/meokit` keep the paths they have in MeoOS, so a change

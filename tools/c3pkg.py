@@ -11,13 +11,17 @@
     c3pkg.py build --key <vendor key> --conf <package.conf> --data <language.conf> [--arch ...] -o <out>
                                                        a language package: id "lang-<name>", that one file, no program
     c3pkg.py info <package>                            print what a package contains
-    c3pkg.py icon <icon source> -o <out.c3icon>        turn an icon drawn as text into the binary icon format
+    c3pkg.py icon <picture> -o <out.c3icon>            make an app icon from a PNG picture (tools/c3icon.py)
+    c3pkg.py icon --glyph <png> --colours <from> <to> -o <out.c3icon>
+                                                       ... from a white glyph and the two colors of its tile
 
 package.conf holds "key = value" lines: id, name, version, and optionally icon, glyph, color (RRGGBB) and permissions.
-"icon" names the app icon, relative to package.conf: a binary .c3icon file (include/appicon.h) or an icon source, a
+"icon" names the app icon, relative to package.conf: a PNG picture (square, at least 96x96, or a strip of 216x96 with
+one drawing for each of the sizes 16, 24, 32, 48 and 96), a binary .c3icon file (include/appicon.h), or an icon source
+of the older format 2 (converted to format 3): a
 text file with "accent = pink|blue|teal|green|yellow|red" and the sections [16], [32] and [64], each that many rows
 of that many characters, one per pixel: "." tile, "#" dark, "o" light, and for smoothed edges "1" to "5" (tile to
-dark in fifths), "6" to "9" and "a" (tile to light), "b" to "e" (dark to light). It is stored as icon.c3icon.
+dark in fifths), "6" to "9" and "a" (tile to light), "b" to "e" (dark to light). It is stored as icon.c3icon, format 3.
 "permissions" belongs to the SDK build, which writes it into the program's ELF note for the sandbox; it is accepted
 here and never copied into the package. Any other key is an error. Every file below --files is added under the same
 relative path (read-only resources of the app).
@@ -41,9 +45,10 @@ while, ...). Which names those are depends on the system, so this tool does not 
 on standard output, or a non-zero status and one line "c3pkg: <reason>" on standard error.
 The signature is Ed25519 over b"c3os-package\\0" + SHA-256(everything before the signature), the same scheme
 as tools/c3update.py uses for system updates; a key file is 32 random bytes as hex."""
-import hashlib, os, re, struct, sys
+import argparse, hashlib, os, re, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import c3icon  # noqa: E402  (format 3 app icons)
 import c3sign  # noqa: E402  (Ed25519 in pure Python)
 
 MAGIC, FORMAT, SIG_LEN = 0x47503343, 2, 64
@@ -117,15 +122,23 @@ LANG_PREFIX, LANG_FILE, LANG_MAX = "lang-", "language.conf", 32 * 1024          
 JIT_NAME = "app.jit"                                                              # include/sandbox.h
 
 
-ICON_NAME, ICON_MAGIC, ICON_VERSION, ICON_BYTES = "icon.c3icon", b"C3IC", 2, 8 + 128 + 512 + 2048
+ICON_NAME, ICON_MAGIC = "icon.c3icon", b"C3IC"
+ICON_VERSION, ICON_BYTES = 2, 8 + 128 + 512 + 2048           # format 2: the text source and older packages; format 3: tools/c3icon.py
 ICON_ACCENTS = ("pink", "blue", "teal", "green", "yellow", "red")      # index = the accent byte (include/appicon.h)
 ICON_CHARS = {".": 0, "#": 5, "o": 10}                                 # tile, dark, light
 ICON_CHARS.update({c: i + 1 for i, c in enumerate("123456789abcde")})  # the 14 steps between them
 
 
 def icon_ok(data):
-    return (len(data) == ICON_BYTES and data[:4] == ICON_MAGIC and data[4] == ICON_VERSION and data[5] < len(ICON_ACCENTS)
-            and data[6:8] == b"\0\0")
+    """The rules of appicon_check() (include/appicon.h)."""
+    if data[:4] != ICON_MAGIC or data[6:8] != b"\0\0":
+        return False
+    if data[4:5] == bytes([ICON_VERSION]):
+        return len(data) == ICON_BYTES and data[5] < len(ICON_ACCENTS)
+    if data[4:6] != bytes([c3icon.VERSION, 0]) or len(data) != c3icon.ICON_BYTES or data[8:12] != bytes(4):
+        return False
+    tile = bytes(v for size in c3icon.SIZES for row in c3icon.tile_mask(size) for v in row)
+    return all(mask or not pixel for mask, pixel in zip(tile, data[8 + 4 * 256:]))
 
 
 def icon_from_text(text, where):
@@ -157,13 +170,20 @@ def icon_from_text(text, where):
 
 def load_icon(path):
     data = open(path, "rb").read()
-    if data[:4] != ICON_MAGIC:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        try:
+            data = c3icon.pack(c3icon.cut_to_tile(c3icon.drawings(path)))
+        except c3icon.IconError as e:
+            die(str(e))
+    elif data[:4] != ICON_MAGIC:
         try:
             data = icon_from_text(data.decode("utf-8"), path)
         except UnicodeDecodeError:
-            die("%s is neither a .c3icon file nor an icon source" % path)
+            die("%s is neither a PNG picture, a .c3icon file nor an icon source" % path)
     if not icon_ok(data):
         die("%s is not a valid app icon" % path)
+    if data[4] == ICON_VERSION:                              # packages are written in format 3 only
+        data = c3icon.pack(c3icon.from_v2(data))
     return data
 
 
@@ -519,6 +539,11 @@ def cmd_info(path):
         at += ENTRY.size + size
 
 
+def write_icon(path, data):
+    open(path, "wb").write(data)
+    print("%s: app icon, format %d, %d bytes" % (path, data[4], len(data)))
+
+
 def main():
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == "keygen":
@@ -532,9 +557,14 @@ def main():
     elif len(a) == 2 and a[0] == "info":
         cmd_info(a[1])
     elif len(a) == 4 and a[0] == "icon" and a[2] == "-o":
-        data = load_icon(a[1])
-        open(a[3], "wb").write(data)
-        print("%s: app icon, accent %s, %d bytes" % (a[3], ICON_ACCENTS[data[5]], len(data)))
+        write_icon(a[3], load_icon(a[1]))
+    elif len(a) == 8 and a[:2] == ["icon", "--glyph"] and a[3] == "--colours" and a[6] == "-o":
+        try:
+            colours = c3icon.colour(a[4]), c3icon.colour(a[5])
+            data = c3icon.pack(c3icon.glyph_on_tile(c3icon.drawings(a[2]), *colours))
+        except (c3icon.IconError, argparse.ArgumentTypeError) as e:
+            die(str(e))
+        write_icon(a[7], data)
     else:
         sys.exit(__doc__)
 
