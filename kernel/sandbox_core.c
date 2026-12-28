@@ -35,6 +35,7 @@ static const struct sbx_desc descs[SBX_COUNT] = {
     [SBX_FILES_DESKTOP]   = { "desktop",         "Desktop",          "read and change files in your Desktop folder", 1 },
     [SBX_BACKGROUND]      = { "background",      "Background",      "keep running tasks while its windows are closed", 1 },
     [SBX_KEYCHAIN_OTHERS] = { "keychain-others", "Other apps' keys", "ask for passwords that other apps saved in the keychain", 1 },
+    [SBX_CONTACTS]        = { "contacts",        "Contacts",         "read your contacts", 1 },
     [SBX_GPU]             = { "gpu",             "Graphics processor", "use the graphics processor for 3D work", 1 },
 };
 

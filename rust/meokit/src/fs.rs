@@ -1140,6 +1140,11 @@ impl File {
         File(number)
     }
 
+    /// A descriptor a system call gave, if it gave one.
+    pub(crate) fn from_fd(fd: c_int) -> Option<File> {
+        (fd >= 0).then_some(File(fd))
+    }
+
     /// Opens a file.
     ///
     /// SDK: stable

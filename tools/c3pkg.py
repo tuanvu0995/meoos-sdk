@@ -26,6 +26,9 @@ dark in fifths), "6" to "9" and "a" (tile to light), "b" to "e" (dark to light).
 here and never copied into the package. Any other key is an error. Every file below --files is added under the same
 relative path (read-only resources of the app).
 
+"accepts = <open|add> <type>, ..." names what other apps may hand to this one (docs/handoff.md). It is stored in the
+package as the file app.handoff.
+
 "jit = app.elf, libexec/<name>" names the programs of the package that may run code they create while running
 (docs/packages.md, "Running generated code"). It is stored in the package as the file app.jit.
 
@@ -112,7 +115,7 @@ def check_helpers(files, arch):
 
 
 CONF_KEYS = ("id", "name", "version", "icon", "glyph", "color", "shared-library", "abi", "depends",
-             "command-line")
+             "command-line", "accepts")
 CONF_IGNORED = ("permissions", "instances")            # consumed by the SDK build (ELF note), not by the package
 RESERVED_IDS = ("dev-", "file-")                        # development builds and loose programs (kernel/pkg_format.c)
 TASKS_NAME, TASKS_MAX, PERIOD_MIN, PERIOD_MAX = "app.tasks", 4, 60, 31 * 86400     # include/pkg.h
@@ -120,6 +123,8 @@ CLI_NAME = "app.cli"                                                            
 FLAG_DATA = 4                                                                     # PKG_HF_DATA in include/pkg.h
 LANG_PREFIX, LANG_FILE, LANG_MAX = "lang-", "language.conf", 32 * 1024           # PKG_LANG_*
 JIT_NAME = "app.jit"                                                              # include/sandbox.h
+HANDOFF_NAME, ACCEPTS_MAX = "app.handoff", 32                                     # docs/handoff.md, proc/sys_handoff.c
+ACCEPT_ENTRY = r"(open|add) ([a-z0-9.+-]+)/([a-z0-9.+-]+|\*)"
 
 
 ICON_NAME, ICON_MAGIC = "icon.c3icon", b"C3IC"
@@ -290,6 +295,20 @@ def jit_list(conf, paths):
     return "".join(p + "\n" for p in sorted(set(programs))).encode()
 
 
+def accepts_list(conf):
+    """The entries of the accepts key of package.conf, "verb type" each, checked."""
+    if "accepts" not in conf:
+        return []
+    entries = sorted({" ".join(e.split()) for e in conf["accepts"].split(",") if e.strip()})
+    if not entries or len(entries) > ACCEPTS_MAX:
+        die("accepts: 1 to %d entries '<open|add> <type>', separated by ','" % ACCEPTS_MAX)
+    for e in entries:
+        m = re.fullmatch(ACCEPT_ENTRY, e)
+        if not m or len(e.split()[1]) > 63:
+            die("accepts: %r is not 'open <type>' or 'add <type>' (lower case MIME type, or major/*)" % e)
+    return entries
+
+
 def read_conf(path):
     conf = {}
     for n, line in enumerate(open(path, encoding="utf-8"), 1):
@@ -440,7 +459,7 @@ def check_record(record, conf, elf, arch):
 
 def system_package(conf, elf, record, seed, arch):
     """The bytes of a system app update."""
-    if any(conf.get(k) for k in ("icon", "permissions", "depends", "shared-library", "abi", "jit")) or \
+    if any(conf.get(k) for k in ("icon", "permissions", "depends", "shared-library", "abi", "jit", "accepts")) or \
        any(k.startswith("task.") for k in conf):
         die("a system app update holds app.elf and app.sys only: no icon, permissions, tasks or libraries")
     check_record(record, conf, elf, arch)
@@ -491,8 +510,8 @@ def cmd_build(args):
                     die("%s is made from package.conf, it cannot be in --files" % DEPS_NAME)
                 if n == TASKS_NAME and d == root:
                     die("%s is made from package.conf, it cannot be in --files" % TASKS_NAME)
-                if n == JIT_NAME and d == root:
-                    die("%s is made from package.conf, it cannot be in --files" % JIT_NAME)
+                if n in (JIT_NAME, HANDOFF_NAME) and d == root:
+                    die("%s is made from package.conf, it cannot be in --files" % n)
                 if n == CLI_NAME and d == root:
                     die("%s is made from package.conf, it cannot be in --files" % CLI_NAME)
                 if n == ICON_NAME and d == root and conf.get("icon"):
@@ -502,6 +521,11 @@ def cmd_build(args):
     tasks = task_list(conf, [p for p, _ in files])
     if tasks:
         files.append((TASKS_NAME, tasks))
+    accepts = accepts_list(conf)
+    if accepts:
+        if is_library(conf):
+            die("a library takes nothing from other apps")
+        files.append((HANDOFF_NAME, "".join(e + "\n" for e in accepts).encode()))
     jit = jit_list(conf, [p for p, _ in files])
     if jit:
         files.append((JIT_NAME, jit))

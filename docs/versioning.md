@@ -55,6 +55,10 @@ A new app notes the SDK it was created with in a comment at the top of its `Carg
 
 `meoapp run` refuses a MeoOS tree whose interface version differs from the SDK's (`abi-mismatch`).
 
+**One addition is ahead of the number.** Hand-off and the `contacts` permission ([handoff.md](handoff.md)) were
+taken over from MeoOS without the changes between interface 5 and theirs, so `C3_ABI_VERSION` stays 5. They need
+MeoOS 0.1.3 (interface 13). The next full sync of the headers sets the number to MeoOS's.
+
 ## Not covered by the lock
 
 Some declarations in `rust/meokit` mirror headers that stay in MeoOS (`vfs.h`, `kernel.h`, `clock.h`,

@@ -22,7 +22,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::intake::Kind;
+use crate::intake::{Kind, Notice};
 use crate::editor::{self, Cursor, Editor, History, Opts, Outcome, SystemClipboard};
 use crate::gfx::{char_width, font_height, text_width, Color, Font, Surface, ICON10};
 use crate::scrollmodel;
@@ -89,6 +89,7 @@ const EV_RESIZE: u8 = 10;
 const EV_MOUSE_LEAVE: u8 = 13;
 // 11 to 13 (moved, session, mouse leave) are not this event
 const EV_OPEN: u8 = 14;
+use crate::win::EV_HANDOFF;
 const SECRETS: usize = 16; // password texts a window remembers
 const EV_WINDOWS: u8 = 17; // only an app that called windows::list is sent it
 const EV_THEME: u8 = 16; // the colors come from the settings, not from the event (theme::refresh)
@@ -545,6 +546,8 @@ pub struct Ui {
     close_req: bool,
     /// The argument this frame brought from a second launch of the app, and the caller's directory.
     open_req: Option<(Vec<String>, String)>,
+    /// Something was handed to the app and it has not asked yet (`handoff_requested`).
+    handoff_req: Notice,
     windows_changed: bool,
     /// Something secret is in this frame (`no_capture`), and what the display server was last asked.
     secret_shown: bool,
@@ -912,6 +915,7 @@ impl Ui {
             }
             EV_RESIZE => self.resize(),
             EV_OPEN => self.open_req = crate::sys::take_open(),
+            EV_HANDOFF => self.handoff_req.raise(),
             EV_WINDOWS => self.windows_changed = true, // not input
             EV_THEME => theme::refresh(), // the frame that follows draws with the new colors; not input
             EV_MENU => self.menu_click = self.menu_entries.get(e.key as usize).map(|m| m.path.clone()).filter(|p| !p.is_empty()),
@@ -1044,6 +1048,12 @@ impl Ui {
     /// The list of open windows changed since the frame before: call `windows::list` again.
     pub fn windows_changed(&self) -> bool {
         self.windows_changed
+    }
+
+    /// True for one call after another app handed something over: fetch it with `handoff::take`
+    /// (docs/handoff.md). It stays until it is asked for.
+    pub fn handoff_requested(&mut self) -> bool {
+        self.handoff_req.take()
     }
 
     /// Mark this window as trusted (`win::trust`). Call it first thing in every frame of a window that asks
@@ -4991,6 +5001,7 @@ impl Window {
             scroll: 0,
             close_req: false,
             open_req: None,
+            handoff_req: Default::default(),
             windows_changed: false,
             secret_shown: false,
             capture_off: false,

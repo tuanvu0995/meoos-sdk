@@ -74,6 +74,8 @@ pub const TITLE_TABS: u32 = 256;
 const POS_AUTO: i32 = i32::MIN;
 /// `WIN_EV_MOVE`: the user finished dragging the window; the event's `x`, `y` is its new position.
 pub const EV_WINDOW_MOVED: u8 = 11;
+/// `WIN_EV_HANDOFF`: something was handed to this app; fetch it with `handoff::take`.
+pub const EV_HANDOFF: u8 = 24;
 
 /// Options of a new window.
 #[derive(Clone, Copy, Debug, Default)]

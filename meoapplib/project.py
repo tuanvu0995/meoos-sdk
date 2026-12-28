@@ -15,11 +15,11 @@ PERMISSIONS = ["documents", "disk", "network", "clipboard", "launch", "settings"
                "notifications", "camera", "microphone", "keychain-others", "downloads", "desktop", "background",
                "net-listen", "dev-install",
                "",     # bit 17, "jit": not a word of this line, package.conf has the jit key for it
-               "windows", "window-thumbnails", "gpu"]
+               "windows", "window-thumbnails", "gpu", "contacts"]
 # Only first-party apps (signed by the OS vendor) may hold these; an app made with the SDK is third-party.
 FIRST_PARTY_PERMISSIONS = ("screen", "input", "dev-install")
 # The keys of package.conf: a closed list, the package tool's (docs/packages.md) plus what the SDK build reads.
-MANIFEST_KEYS = ("id", "name", "version", "icon", "glyph", "color", "permissions", "instances")
+MANIFEST_KEYS = ("id", "name", "version", "icon", "glyph", "color", "permissions", "instances", "accepts")
 TEMPLATES_DIR = os.path.join(SDK_DIR, "templates")
 
 

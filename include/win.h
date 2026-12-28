@@ -61,6 +61,8 @@ enum win_event_type {
                            restored, or moved or resized (sent once, at the end of the drag). All other fields 0. Only
                            for windows of an app that called win_list and still has the permission; at most one
                            waits, and none is sent while the screen is locked */
+    WIN_EV_HANDOFF = 24,/* another app handed something to this one: fetch it with handoff_take()
+                           (include/handoff.h). All other fields 0 */
 };
 
 /* Why a window is asked to close: the key of WIN_EV_CLOSE */

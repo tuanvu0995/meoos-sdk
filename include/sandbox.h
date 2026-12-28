@@ -42,6 +42,7 @@ enum sbx_perm {
     SBX_WINDOWS         = 18,  /* see which windows are open (bit 0x40000): no titles, no content */
     SBX_WINDOW_THUMBNAILS = 19, /* small pictures of the listed windows (bit 0x80000); needs SBX_WINDOWS too */
     SBX_GPU             = 20,  /* use the GPU (/dev/gpu0) (bit 0x100000) */
+    SBX_CONTACTS        = 21,  /* read <home>/.appdata/contacts (bit 0x200000), docs/handoff.md */
     SBX_COUNT
 };
 /* Permissions that an app has by declaring them, until the user says no. The one switch: without a bit here the

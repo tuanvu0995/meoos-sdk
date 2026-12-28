@@ -70,6 +70,8 @@ pub enum Permission {
     /// Use the graphics processor for 3D work (`/dev/gpu0`). An app that declares it has it until the user
     /// says no.
     Gpu = 20,
+    /// Read the user's contacts (`~/.appdata/contacts`, one vCard file per person). Read only.
+    Contacts = 21,
 }
 
 /// Where an app comes from, as the kernel established it (never from what the app says).
@@ -87,7 +89,7 @@ pub enum Origin {
 
 impl Permission {
     /// In the order Settings shows them.
-    pub const ALL: [Permission; 21] = [
+    pub const ALL: [Permission; 22] = [
         Permission::Documents,
         Permission::Downloads,
         Permission::Desktop,
@@ -109,6 +111,7 @@ impl Permission {
         Permission::Windows,
         Permission::WindowThumbnails,
         Permission::Gpu,
+        Permission::Contacts,
     ];
     /// The permission with that kernel number.
     ///

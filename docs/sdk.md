@@ -82,6 +82,11 @@ once (the event `WIN_EV_THEME`, [gui.md](https://github.com/tuanvu0995/MeoOS/blo
 earlier one; `theme::is_dark()` and `theme::accent()` answer where the tokens do not cover a case
 ([sdk-api.md](sdk-api.md), "theme").
 
+## Working with other apps
+
+[handoff.md](handoff.md): hand data or a file to another app, take what is handed to yours, and read the user's
+contacts. Needs MeoOS 0.1.3 or newer.
+
 ## Limits today
 
 - Target: ARM64 in QEMU only. One screen size, 800x600. The virtual machine has a network card with QEMU's

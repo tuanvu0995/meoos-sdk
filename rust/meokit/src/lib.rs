@@ -19,6 +19,7 @@ pub mod firewall;
 pub mod fs;
 pub mod gfx;
 pub mod grid_layout;
+pub mod handoff;          // hand data or a file to another app
 pub mod intake;
 pub mod layoutmodel;
 pub mod menumodel;

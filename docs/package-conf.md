@@ -20,6 +20,7 @@ instances = single
 | `permissions` | optional. Comma separated keys from the table in [permissions.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/permissions.md); empty or absent means none |
 | `icon` | optional. The app's icon, a path relative to `package.conf`: a PNG picture, a binary `.c3icon` or a text file drawn pixel by pixel ([App icon](#app-icon)). It goes into the package; `meoapp run` does not install it |
 | `instances` | optional. `single` (the default): starting the running app again brings it forward, with `ui.open_requested()` for the argument. `multiple`: each start is a new instance |
+| `accepts` | optional. What other apps may hand to this one: `<open\|add> <MIME type>` entries separated by `,`, at most 32; the type may end in `/*`. Only an installed package receives; MeoOS 0.1.3 or newer ([handoff.md](handoff.md)) |
 | `glyph`, `color` | optional. A Start menu glyph name (up to 15 lower-case letters) and a tile color `RRGGBB`; these two will change |
 
 The list is closed: any other key is an error, here and in the package tool. Keys starting with `task.` are
@@ -28,6 +29,9 @@ reserved.
 `id` is the app's identity: the command that starts it, the folder it is installed in (`/data/apps/<id>/`)
 and the name of its data folder. `permissions` lists what the app may ever ask the user for; the keys are in
 [permissions.md](https://github.com/tuanvu0995/MeoOS/blob/main/docs/permissions.md).
+
+The permission `contacts` needs MeoOS 0.1.3 or newer: an older one does not install a package that declares it
+([handoff.md](handoff.md#what-meoos-you-need)).
 
 ## App icon
 

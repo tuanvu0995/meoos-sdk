@@ -1,5 +1,6 @@
 /* services.c - stand-ins for what an app gets from the system besides windows: memory, console, time and
  * settings. See docs/sdk-design.md, "Preview on the Mac". */
+#include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -77,5 +78,9 @@ uint32_t setting_accent_for(int index)
     if (index < 0 || index > 6) index = 0;
     return preview_dark() ? dark_set[index] : light_set[index];
 }
+
+/* Hand-off: the preview has no other apps, so no app takes anything and nothing ever waits. */
+int handoff_send(const void *h) { (void)h; return -ENOENT; }
+int handoff_take(void *out, void *data, uint32_t max) { (void)out; (void)data; (void)max; return -ENOENT; }
 
 uint32_t setting_accent_rgb(void) { return setting_accent_for(setting_get_int("ui.accent", 0)); }

@@ -29,6 +29,22 @@ pub enum Kind {
 /// The most characters one frame takes on top of its first event.
 pub const CHARS_PER_FRAME: usize = 64;
 
+/// Something the system told the window that the app is to hear once, however often it was told before the app
+/// asked. It carries no data: what there is to fetch waits in the system.
+#[derive(Default)]
+pub struct Notice(bool);
+
+impl Notice {
+    pub fn raise(&mut self) {
+        self.0 = true;
+    }
+
+    /// True once after any number of `raise`, then false until the next one.
+    pub fn take(&mut self) -> bool {
+        core::mem::take(&mut self.0)
+    }
+}
+
 /// Take what belongs to the frame of `first` out of the queue.
 ///
 /// `text`: a text field has the keyboard. `poll` returns the next waiting event, if any, without

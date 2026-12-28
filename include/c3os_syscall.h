@@ -195,6 +195,10 @@
                                        0, -ENOENT, -EACCES (refused or not allowed), -EROFS (no usable trash
                                        there), -ENOSPC. 0x10A1-0x10A3 are kept for the Trash. */
 
+/* Hand-off between apps (include/handoff.h): block 0x1110-0x111F */
+#define C3_handoff          0x1110  /* (const struct c3_handoff *): as handoff_send() */
+#define C3_handoff_take     0x1111  /* (struct c3_handoff_item *out, void *data, max): as handoff_take() */
+
 /* C3_spawn. The child gets exactly the listed descriptors; 0, 1 and 2 that are not listed read as empty and
  * discard what is written. */
 #define C3_SPAWN_FDS    16          /* entries of fds */
