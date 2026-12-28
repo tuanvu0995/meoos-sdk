@@ -287,6 +287,7 @@ ui.grid_auto(96, 80, apps.len(), |ui, i| app_cell(ui, &apps[i]));
 | `prompt(title, message, &mut String, "OK")` | `Option<bool>` | modal with a text field: `Some(true)` = OK / Enter, `Some(false)` = Cancel / Esc |
 | `icon_grid(&[GridItem], &mut Selection, GridOptions, height)` | `GridResponse` | tiles with names: flow or placed cells, multi-selection with rubber band, keyboard, rename in the cell, names on plates for a picture behind (`plates`), `badges` marks shortcuts, events as of a table |
 | `popup_menu(x, y, &["Open\tEnter", "-", "!Paste\tCtrl+V"])` | `Option<Option<usize>>` | context menu: `-` separator, `!` disabled, `#` heading, `+` checked, `=` checkable and off, the shortcut after a tab; `Some(None)` = dismissed, also when the window loses the focus (which closes drop-downs and text menus too) |
+| `popup_menu_row(x, y, cells, &mut draw, items)` | `Option<Option<MenuChoice>>` | the same menu with one row of `cells` small pictures above the items; `draw(surface, i, cell, fill)` draws a 16 x 16 picture in the middle of the 28 x 28 `cell`, over `fill`; `MenuChoice::Picture(i)` or `Item(i)`. Left/Right move in the row, Down goes to the first item, Up from it returns to the row |
 | `status_bar(text)`, `status_bar_parts(left, right, is_error)` | | after `reserve_bottom(theme::STATUS_H)` |
 | `ctrl_key('s')`, `key_pressed()`, `char_typed()`, `clicked_right()` | | keyboard and mouse queries |
 | `autofocus()`, `has_focus()`, `modal_open()` | | focus the next focusable widget; state queries |

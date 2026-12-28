@@ -155,9 +155,77 @@ pub fn shortcut_matches(shortcut: &str, k: Key) -> bool {
     k.code == code
 }
 
+/// Width and height of one cell of a popup menu's row of pictures.
+pub const PICTURE_CELL: i32 = 28;
+
+/// The cell of a row of `len` pictures at (`dx`, `dy`), counted from the row's top left corner.
+pub fn row_cell(dx: i32, dy: i32, len: usize) -> Option<usize> {
+    if dx < 0 || !(0..PICTURE_CELL).contains(&dy) {
+        return None;
+    }
+    Some((dx / PICTURE_CELL) as usize).filter(|&i| i < len)
+}
+
+/// What a key does where the row of pictures is concerned.
+#[derive(Debug, PartialEq)]
+pub enum RowStep {
+    /// The keyboard is on this picture now.
+    Picture(usize),
+    FirstItem,
+    LastItem,
+    Choose(usize),
+}
+
+/// The keys of a popup menu with a row of `len` pictures over `items` rows that can be chosen. `row` is the
+/// picture the keyboard is on, `item` the chosen row otherwise. `None`: the items handle the key as usual.
+/// Up and Down go round through the row.
+pub fn row_key(code: u32, row: Option<usize>, item: Option<usize>, len: usize, items: usize) -> Option<RowStep> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (row, code) {
+        (Some(i), key::LEFT) => RowStep::Picture((i + len - 1) % len),
+        (Some(i), key::RIGHT) => RowStep::Picture((i + 1) % len),
+        (Some(i), key::ENTER) => RowStep::Choose(i),
+        (Some(_), key::DOWN) if items > 0 => RowStep::FirstItem,
+        (Some(_), key::UP) if items > 0 => RowStep::LastItem,
+        (None, key::UP) if item == Some(0) => RowStep::Picture(0),
+        (None, key::DOWN) if item.is_some_and(|i| i + 1 == items) => RowStep::Picture(0),
+        (None, key::DOWN | key::RIGHT) if item.is_none() => RowStep::Picture(0),
+        (None, key::LEFT) if item.is_none() => RowStep::Picture(len - 1),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_is_in_one_cell_of_the_picture_row() {
+        assert_eq!(row_cell(0, 0, 6), Some(0));
+        assert_eq!(row_cell(PICTURE_CELL, 27, 6), Some(1));
+        assert_eq!(row_cell(6 * PICTURE_CELL - 1, 0, 6), Some(5));
+        assert_eq!(row_cell(6 * PICTURE_CELL, 0, 6), None);
+        assert_eq!(row_cell(-1, 0, 6), None);
+        assert_eq!(row_cell(0, PICTURE_CELL, 6), None);
+    }
+
+    #[test]
+    fn the_keys_move_in_and_around_the_picture_row() {
+        use RowStep::*;
+        assert_eq!(row_key(key::RIGHT, Some(5), None, 6, 3), Some(Picture(0)));
+        assert_eq!(row_key(key::LEFT, Some(0), None, 6, 3), Some(Picture(5)));
+        assert_eq!(row_key(key::DOWN, Some(2), None, 6, 3), Some(FirstItem));
+        assert_eq!(row_key(key::UP, Some(2), None, 6, 3), Some(LastItem));
+        assert_eq!(row_key(key::ENTER, Some(2), None, 6, 3), Some(Choose(2)));
+        assert_eq!(row_key(key::UP, None, Some(0), 6, 3), Some(Picture(0)));
+        assert_eq!(row_key(key::DOWN, None, Some(2), 6, 3), Some(Picture(0)));
+        assert_eq!(row_key(key::DOWN, None, None, 6, 3), Some(Picture(0)));
+        assert_eq!(row_key(key::DOWN, None, Some(0), 6, 3), None);
+        assert_eq!(row_key(key::ENTER, None, Some(0), 6, 3), None);
+        assert_eq!(row_key(key::DOWN, None, None, 0, 3), None);
+    }
 
     fn press(code: u32, mods: u8) -> Key {
         Key { code, mods }

@@ -113,7 +113,16 @@ pub enum CloseReason {
 }
 
 pub use crate::menumodel::Menu;
-use crate::menumodel;
+
+/// What was chosen in a menu with a row of cells: an index into `items` or into the row.
+///
+/// SDK: hidden
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MenuChoice {
+    Item(usize),
+    Picture(usize),
+}
+use crate::menumodel::{self, RowStep, PICTURE_CELL};
 pub use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 
 /// Colors, the spacing scale and control sizes live in one file: `theme.rs`.
@@ -258,6 +267,9 @@ pub enum TableEvent {
 #[derive(Default, Clone, Copy)]
 struct MenuState {
     cursor: Option<usize>,
+    /// The cell of the row the keyboard or pointer is on (then `cursor` is none), and the one pressed.
+    picture: Option<usize>,
+    held: Option<usize>,
     sub: Option<usize>,
     leaving: Option<u32>,
     mouse: (i32, i32),
@@ -4254,6 +4266,20 @@ impl Ui {
     ///
     /// SDK: stable (controls)
     pub fn popup_menu(&mut self, x: i32, y: i32, items: &[&str]) -> Option<Option<usize>> {
+        self.popup_menu_at(x, y, 0, &mut no_cells, items).map(item_only)
+    }
+
+    /// [`popup_menu`](Ui::popup_menu) with one row of `cells` small pictures to click above the items. `draw`
+    /// is called for each cell with its number, its 28 x 28 area and the colour just filled into it (menu,
+    /// hover or pressed): draw a 16 x 16 picture in the middle, over that colour. Left and Right move in the
+    /// row; Up and Down go between it and the items.
+    ///
+    /// SDK: hidden
+    pub fn popup_menu_row(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str]) -> Option<Option<MenuChoice>> {
+        self.popup_menu_at(x, y, cells, draw, items)
+    }
+
+    fn popup_menu_at(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str]) -> Option<Option<MenuChoice>> {
         // a window that lost the focus keeps no menu open: a click elsewhere never reaches it
         if !self.focused {
             self.request_frame(); // what showed the menu as open is drawn again
@@ -4265,7 +4291,7 @@ impl Ui {
         }
         self.focus_trap(false);
         let (pick, dismiss, esc) = (self.pressed || self.released, self.pressed || self.right_pressed, self.tab.cancels(self.key));
-        let result = self.menu_box(x, y, items, pick, dismiss, esc);
+        let result = self.menu_box(x, y, cells, draw, items, pick, dismiss, esc);
         self.consumed = true;
         result
     }
@@ -4277,7 +4303,8 @@ impl Ui {
     /// body face and the shortcut right-aligned in the small face; the row chosen by the pointer or the arrow
     /// keys filled with the accent; a disabled item in the disabled color; a separator is a LINE with SP2 above
     /// and below. An item that starts with '>' has a submenu: the items that follow it and start with '.'.
-    fn menu_box(&mut self, x: i32, y: i32, items: &[&str], pick: bool, dismiss: bool, esc: bool) -> Option<Option<usize>> {
+    #[allow(clippy::too_many_arguments)]
+    fn menu_box(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str], pick: bool, dismiss: bool, esc: bool) -> Option<Option<MenuChoice>> {
         let top: Vec<usize> = (0..items.len()).filter(|&i| !items[i].starts_with('.')).collect();
         let children = |p: usize| -> Vec<usize> { (p + 1..items.len()).take_while(|&i| items[i].starts_with('.')).collect() };
         let selectable = |i: usize| !items[i].trim_start_matches('.').starts_with(&['-', '#', '!'][..]);
@@ -4296,16 +4323,30 @@ impl Ui {
             let rows: Vec<usize> = level.into_iter().filter(|&i| selectable(i)).collect();
             let at = self.menu.cursor.and_then(|c| rows.iter().position(|&i| i == c));
             let parent = self.menu.cursor.filter(|&c| items.get(c).is_some_and(|s| s.starts_with('>')));
-            match code {
-                key::DOWN if !rows.is_empty() => self.menu.cursor = Some(rows[at.map_or(0, |a| (a + 1) % rows.len())]),
-                key::UP if !rows.is_empty() => self.menu.cursor = Some(rows[at.map_or(rows.len() - 1, |a| (a + rows.len() - 1) % rows.len())]),
-                key::RIGHT | key::ENTER if parent.is_some() => {
-                    self.menu.sub = parent;
-                    self.menu.cursor = parent.and_then(|p| children(p).into_iter().find(|&i| selectable(i)));
+            let step = if in_sub { None } else { menumodel::row_key(code, self.menu.picture, at, cells, rows.len()) };
+            if let Some(step) = step {
+                self.menu.sub = None;
+                (self.menu.picture, self.menu.cursor) = match step {
+                    RowStep::Picture(i) => (Some(i), None),
+                    RowStep::FirstItem => (None, rows.first().copied()),
+                    RowStep::LastItem => (None, rows.last().copied()),
+                    RowStep::Choose(i) => {
+                        result = Some(Some(MenuChoice::Picture(i)));
+                        (Some(i), None)
+                    }
+                };
+            } else {
+                match code {
+                    key::DOWN if !rows.is_empty() => self.menu.cursor = Some(rows[at.map_or(0, |a| (a + 1) % rows.len())]),
+                    key::UP if !rows.is_empty() => self.menu.cursor = Some(rows[at.map_or(rows.len() - 1, |a| (a + rows.len() - 1) % rows.len())]),
+                    key::RIGHT | key::ENTER if parent.is_some() => {
+                        self.menu.sub = parent;
+                        self.menu.cursor = parent.and_then(|p| children(p).into_iter().find(|&i| selectable(i)));
+                    }
+                    key::ENTER => result = self.menu.cursor.map(|i| Some(MenuChoice::Item(i))),
+                    key::LEFT if in_sub => self.menu.cursor = self.menu.sub.take(),
+                    _ => {}
                 }
-                key::ENTER if self.menu.cursor.is_some() => result = Some(self.menu.cursor),
-                key::LEFT if in_sub => self.menu.cursor = self.menu.sub.take(),
-                _ => {}
             }
         }
         if esc && self.menu.sub.is_some() {
@@ -4317,14 +4358,43 @@ impl Ui {
         // ---- the menu, then its submenu over it ----
         let moved = self.mouse != self.menu.mouse;
         self.menu.mouse = self.mouse;
-        let (area, rows) = self.menu_level(x, y, None, items, &top);
+        let (area, rows) = self.menu_level(x, y, None, cells, items, &top);
+        // the row of cells, whose room `menu_level` left free; the submenu goes over it
+        let (row_x, row_y) = (area.x + BORDER + CELL_PAD, area.y + BORDER + MENU_PAD_Y);
+        for i in 0..cells {
+            let cell = Rect { x: row_x + i as i32 * PICTURE_CELL, y: row_y, w: PICTURE_CELL, h: PICTURE_CELL };
+            let fill = match self.menu.picture == Some(i) {
+                true if self.menu.held == Some(i) => line(),
+                true => hover_bg(),
+                false => menu_bg(),
+            };
+            self.surf.fill(cell.x, cell.y, cell.w, cell.h, fill);
+            draw(&mut self.surf, i, cell, fill);
+        }
         let sub = self.menu.sub.and_then(|p| rows.iter().find(|r| r.0 == p).map(|r| (p, r.1)));
-        let sub = sub.map(|(p, row_y)| self.menu_level(area.x + area.w - BORDER, row_y - BORDER - MENU_PAD_Y, Some(area), items, &children(p)));
+        let sub = sub.map(|(p, row_y)| self.menu_level(area.x + area.w - BORDER, row_y - BORDER - MENU_PAD_Y, Some(area), 0, items, &children(p)));
         let hit = |ui: &Ui, rows: &[(usize, i32)], a: &Rect| rows.iter().find(|r| ui.hovered(&Rect { x: a.x + BORDER, y: r.1, w: a.w - 2 * BORDER, h: MENU_ROW_H })).map(|r| r.0);
         let over_sub = sub.as_ref().and_then(|(a, rows)| hit(self, rows, a));
         let over_top = if sub.as_ref().is_some_and(|(a, _)| self.hovered(a)) { None } else { hit(self, &rows, &area) };
 
         // ---- the pointer ----
+        let over_picture = menumodel::row_cell(self.mouse.0 - row_x, self.mouse.1 - row_y, cells)
+            .filter(|_| !sub.as_ref().is_some_and(|(a, _)| self.hovered(a)) && self.hovered(&area));
+        if let Some(i) = over_picture {
+            if moved && self.menu.picture != Some(i) {
+                (self.menu.picture, self.menu.cursor, self.menu.sub) = (Some(i), None, None);
+                self.request_frame();
+            }
+            if self.pressed {
+                (self.menu.picture, self.menu.cursor, self.menu.held) = (Some(i), None, Some(i));
+            }
+            if self.released {
+                result = Some(Some(MenuChoice::Picture(i)));
+            }
+        }
+        if self.released {
+            self.menu.held = None;
+        }
         match over_top {
             Some(i) if self.menu.sub.is_some_and(|p| p != i) => {
                 // crossing other rows on the way into the submenu does not close it at once
@@ -4348,11 +4418,11 @@ impl Ui {
         }
         if let Some(i) = over_sub.or(over_top).filter(|&i| selectable(i)) {
             if moved && self.menu.cursor != Some(i) {
-                self.menu.cursor = Some(i);
+                (self.menu.cursor, self.menu.picture) = (Some(i), None);
                 self.request_frame();
             }
             if pick && !items[i].starts_with('>') {
-                result = Some(Some(i));
+                result = Some(Some(MenuChoice::Item(i)));
             }
         }
         let inside = self.hovered(&area) || sub.as_ref().is_some_and(|(a, _)| self.hovered(a));
@@ -4365,7 +4435,8 @@ impl Ui {
     /// Draw one menu: the items `shown` (indices into `items`). `beside` is the menu a submenu opens from: it
     /// then stands at its right edge, at the left one when there is no room. Returns where it stands and the
     /// top of every row that can be chosen.
-    fn menu_level(&mut self, x: i32, y: i32, beside: Option<Rect>, items: &[&str], shown: &[usize]) -> (Rect, Vec<(usize, i32)>) {
+    #[allow(clippy::too_many_arguments)]
+    fn menu_level(&mut self, x: i32, y: i32, beside: Option<Rect>, cells: usize, items: &[&str], shown: &[usize]) -> (Rect, Vec<(usize, i32)>) {
         let sep_h = 2 * SP2 + BORDER;
         let text = |i: usize| items[i].trim_start_matches('.');
         // "!Label\tShortcut" -> (enabled, label, shortcut)
@@ -4384,10 +4455,12 @@ impl Ui {
             let arrow = if s.starts_with('>') { ICON + SP3 } else { 0 };
             lead + text_width(Font::Body, &label) + sw + arrow + 2 * CELL_PAD
         };
-        let longest = shown.iter().map(|&i| width(text(i))).max().unwrap_or(0) + 2 * BORDER;
+        let row_w = if cells == 0 { 0 } else { cells as i32 * PICTURE_CELL + 2 * CELL_PAD };
+        let longest = shown.iter().map(|&i| width(text(i))).max().unwrap_or(0).max(row_w) + 2 * BORDER;
         let w = longest.max(MENU_W).min(self.w);
         let row_h = |s: &str| if s.starts_with('-') { sep_h } else if s.starts_with('#') { DENSE_ROW_H } else { MENU_ROW_H };
         let h: i32 = shown.iter().map(|&i| row_h(text(i))).sum::<i32>() + 2 * MENU_PAD_Y + 2 * BORDER;
+        let h = h + if cells == 0 { 0 } else { PICTURE_CELL + sep_h };
         let x = match beside {
             Some(a) if x + w > self.w => (a.x - w + BORDER).max(0),
             _ => x.min(self.w - w).max(0),
@@ -4399,6 +4472,11 @@ impl Ui {
         let mut rows = Vec::new();
         let mut iy = y + BORDER + MENU_PAD_Y;
         let (fh, sfh) = (font_height(Font::Body), font_height(Font::Small));
+        if cells > 0 {
+            iy += PICTURE_CELL;
+            self.surf.fill(x + BORDER, iy + SP2, w - 2 * BORDER, BORDER, line());
+            iy += sep_h;
+        }
         for &i in shown {
             let it = text(i);
             if it.starts_with('-') {
@@ -4491,7 +4569,7 @@ impl Ui {
             _ => (false, false, false),
         };
         let items: Vec<&str> = m.items.iter().map(|s| s.as_str()).collect();
-        match self.menu_box(m.x, m.y, &items, pick, dismiss, esc) {
+        match self.menu_box(m.x, m.y, 0, &mut no_cells, &items, pick, dismiss, esc).map(item_only) {
             Some(choice) => {
                 if let Some(i) = choice {
                     self.text_menu_pick = Some((m.id, i));
@@ -4545,6 +4623,17 @@ pub fn fit_text(font: Font, text: &str, maxw: i32) -> String {
 fn draw_check(s: &mut Surface, x: i32, y: i32, c: Color) {
     s.line(x + 3, y + 7, x + 6, y + 10, 2, c);
     s.line(x + 6, y + 10, x + 11, y + 4, 2, c);
+}
+
+/// The drawing of a menu that has no row of cells.
+fn no_cells(_: &mut Surface, _: usize, _: Rect, _: Color) {}
+
+/// The answer of a menu that has no row of cells.
+fn item_only(choice: Option<MenuChoice>) -> Option<usize> {
+    match choice {
+        Some(MenuChoice::Item(i)) => Some(i),
+        _ => None,
+    }
 }
 
 /// Keys of the modals for `modal_begin`: a menu, the progress sheet, and a dialog by its title.
