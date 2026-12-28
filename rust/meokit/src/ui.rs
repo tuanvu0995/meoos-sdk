@@ -1018,8 +1018,10 @@ impl Ui {
         self.active = 0;
         let mut ev = RawEvent::default();
         while unsafe { win_wait(self.win, &mut ev, 0) } == 1 {
-            if matches!(ev.kind, EV_CLOSE | EV_FOCUS | EV_RESIZE | EV_MOUSE_LEAVE) {
+            if matches!(ev.kind, EV_CLOSE | EV_FOCUS | EV_RESIZE | EV_MOUSE_LEAVE | EV_THEME | EV_HANDOFF) {
                 self.apply(&ev);
+                // ask for a frame: the app has to take a handed-over item before it expires
+                self.animate |= ev.kind == EV_HANDOFF;
             }
         }
     }
