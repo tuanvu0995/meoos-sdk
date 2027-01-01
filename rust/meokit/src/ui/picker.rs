@@ -129,8 +129,8 @@ impl Ui {
         let (scrolled, on_bar) = self.sb_input(id, &list, sy, max_scroll, n * ROW_H);
         sy = scrolled;
         let hover = self.hovered(&list);
-        if hover && self.scroll != 0 {
-            sy -= self.take_wheel(max_scroll) * ROW_H * 3;
+        if hover && self.wheeled() {
+            sy -= self.take_wheel(max_scroll, ROW_H * 3);
         }
         if hover && self.pressed && !on_bar {
             self.consumed = true; // the keyboard focus stays in the search field

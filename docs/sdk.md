@@ -84,7 +84,7 @@ my-app/
   Cargo.toml            the package name must be the id; depends on meosdk through .sdk/meosdk
   rust-toolchain.toml
   src/main.rs           the app
-  icon.txt              the icon, drawn as text
+  icon.png              the icon, a PNG strip: 16, 24, 32, 48 and 96 px side by side
   README.md             how to run the app; the project is yours, with no licence file
   files/                optional: read-only resources, installed next to the program
   AGENTS.md             instructions for an AI working on this app

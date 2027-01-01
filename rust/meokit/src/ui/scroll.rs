@@ -55,12 +55,26 @@ pub(super) struct Saved {
     right_pressed: bool,
 }
 
+/// Pixels to scroll by: a trackpad says them itself, a wheel steps of `step` pixels.
+pub(super) fn wheel_px(lines: i32, px: i32, step: i32) -> i32 {
+    if px != 0 {
+        px
+    } else {
+        lines * step
+    }
+}
+
 impl Ui {
-    /// The wheel movement for a widget that can scroll by `max_offset`: one that can takes it, so that an
-    /// area around it does not scroll as well.
-    pub(super) fn take_wheel(&mut self, max_offset: i32) -> i32 {
+    /// Has the wheel or a trackpad moved?
+    pub(super) fn wheeled(&self) -> bool {
+        self.scroll != 0 || self.scroll_px != 0
+    }
+
+    /// The wheel movement in pixels, positive = up, for a widget that can scroll by `max_offset`, where a wheel
+    /// step is `step` pixels: one that can takes it, so that an area around it does not scroll as well.
+    pub(super) fn take_wheel(&mut self, max_offset: i32, step: i32) -> i32 {
         if max_offset > 0 {
-            core::mem::take(&mut self.scroll)
+            wheel_px(core::mem::take(&mut self.scroll), core::mem::take(&mut self.scroll_px), step)
         } else {
             0
         }
@@ -116,7 +130,7 @@ impl Ui {
         let max = scrollmodel::max_offset(area.h, content_h);
         let mut to = offset;
         if area.contains(self.mouse.0, self.mouse.1) {
-            to -= self.take_wheel(max) * ROW_H * 3;
+            to -= self.take_wheel(max, ROW_H * 3);
         }
         if let Some(r) = focused.filter(|_| self.tab.keyboard && self.state(id).revealed != self.focus) {
             self.state(id).revealed = self.focus;
@@ -140,7 +154,7 @@ impl Ui {
         let mut offset = self.state(id).sy;
         offset = self.sb_input(id, &area, offset, max, content_h).0;
         if area.contains(self.mouse.0, self.mouse.1) {
-            offset -= self.take_wheel(max) * step * 3;
+            offset -= self.take_wheel(max, step * 3);
         }
         let bar = if max > 0 { SCROLL_W } else { 0 };
         let rect = Rect { x: area.x, y: area.y, w: area.w - bar, h: area.h };

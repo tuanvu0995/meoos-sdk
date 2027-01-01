@@ -23,7 +23,7 @@ meoapp stop
 |---|---|
 | `src/main.rs` | the app |
 | `package.conf` | id, name, version, permissions, icon |
-| `icon.txt` | the icon, drawn as text |
+| `icon.png` | the icon: 16, 24, 32, 48 and 96 px side by side, 216x96 |
 | `AGENTS.md` | instructions for an AI tool working on this app |
 | `.sdk` | a link to the SDK, made by `meoapp`; not part of the project |
 

@@ -870,6 +870,13 @@ static bool git_settings(const char *abs, const char *home)
     return false;
 }
 
+/* The policy an administrator sets for Claude Code. It asks for it at every start and does not go on without an
+ * answer, so what is not there has to read as not there. */
+static bool tool_policy(const char *abs)
+{
+    return !strcmp(abs, "/etc/claude-code") || inside(abs, "/etc/claude-code");
+}
+
 /* The user's or root's file, or none yet: what another user put there is not used */
 static bool own_or_new(const char *abs, int uid, sbx_look_fn look, void *ctx)
 {
@@ -883,7 +890,8 @@ int sbx_core_dev_path(const char *abs, int uid, const char *home, bool write, sb
     static const char *const trees[] = { "/usr", "/opt", "/lib" };
     if (!abs || abs[0] != '/' || !home || !*home) return SBX_PATH_NEVER;
     /* What it reads of the system, the few files of /etc among it that sbx_core_closed() would refuse */
-    bool system = sbx_system_path(abs) || !strcmp(abs, "/etc/resolv.conf") || !strcmp(abs, "/etc/gitconfig");
+    bool system = sbx_system_path(abs) || !strcmp(abs, "/etc/resolv.conf") || !strcmp(abs, "/etc/gitconfig") ||
+                  tool_policy(abs);
     for (unsigned i = 0; !system && i < sizeof(trees) / sizeof(trees[0]); i++) system = under(abs, trees[i]);
     if (system) return !write && sbx_system_trusted(abs, look, ctx) ? SBX_PATH_OK : SBX_PATH_NEVER;
     if (git_settings(abs, home)) return !write && own_or_new(abs, uid, look, ctx) ? SBX_PATH_OK : SBX_PATH_NEVER;

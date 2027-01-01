@@ -16,6 +16,17 @@ const ICON12: i32 = 12;
 const METER_LABEL_W: i32 = 56;
 const METER_VALUE_W: i32 = 104;
 
+/// How the keys of a `shortcut_row` stand.
+#[derive(Clone, Copy, PartialEq)]
+pub enum KeyCell {
+    /// Only shown.
+    Fixed,
+    /// A button that asks for other keys.
+    Change,
+    /// Waiting for the keys.
+    Waiting,
+}
+
 /// The kinds of a footer button.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ButtonKind {
@@ -104,6 +115,62 @@ impl Ui {
             changed = ui.segmented(names, selected);
         });
         changed
+    }
+
+    /// A row of a list of categories: filled with the accent when `on`. True when it was chosen.
+    pub fn category_row(&mut self, label: &str, on: bool) -> bool {
+        let id = self.id();
+        let w = self.width_available();
+        let r = self.place(w, theme::ROW_H);
+        let (hover, _, clicked) = self.click_area(id, &r, true);
+        if on || hover {
+            let color = if on { theme::accent() } else { theme::hover_bg() };
+            self.canvas().fill(r.x, r.y, r.w, r.h, color);
+        }
+        let ink = if on { theme::on_accent() } else { theme::fg() };
+        self.canvas().text(Font::Body, r.x + theme::SP4, r.y + (r.h - font_height(Font::Body)) / 2, label, ink);
+        self.ring_square(&r, on);
+        clicked
+    }
+
+    /// An action at the left and its keys at the right; `paw`: they start with the Leader key's icon. True when
+    /// the keys of a `Change` or `Waiting` row were chosen.
+    pub fn shortcut_row(&mut self, action: &str, paw: bool, keys: &str, cell: KeyCell) -> bool {
+        const GAP: i32 = 2;
+        let id = self.id();
+        let w = self.width_available();
+        let r = self.place(w, theme::HEAD_H);
+        let text = if cell == KeyCell::Waiting { "Press keys" } else { keys };
+        let paw = paw && cell != KeyCell::Waiting && text != "None";
+        let lead = if paw { ICON12 + GAP } else { 0 };
+        let inner = lead + text_width(Font::Small, text);
+        let pad = theme::SP4;
+        let key = Rect { x: r.x + r.w - inner - 2 * pad, y: r.y + theme::BORDER, w: inner + 2 * pad, h: r.h - 2 * theme::BORDER };
+        let y = r.y + (r.h - font_height(Font::Body)) / 2;
+        self.canvas().text(Font::Body, r.x + theme::SP4, y, action, theme::fg());
+        let mut clicked = false;
+        if cell != KeyCell::Fixed {
+            let (hover, _, hit) = self.click_area(id, &key, true);
+            clicked = hit;
+            let edge = if cell == KeyCell::Waiting { theme::accent() } else { theme::line() };
+            let s = self.canvas();
+            s.rrect(key.x, key.y, key.w, key.h, theme::RADIUS, if hover { theme::hover_bg() } else { theme::ctrl() });
+            s.border(key.x, key.y, key.w, key.h, theme::RADIUS, theme::BORDER, edge);
+            self.ring_square(&key, false);
+        }
+        let ink = if cell == KeyCell::Waiting || text == "None" { theme::text2() } else { theme::fg() };
+        let s = self.canvas();
+        if paw {
+            s.icon12("leader", key.x + pad, r.y + (r.h - ICON12) / 2, ink);
+        }
+        s.text(Font::Small, key.x + pad + lead, r.y + (r.h - font_height(Font::Small)) / 2, text, ink);
+        clicked
+    }
+
+    /// While this is called every frame, the next keys pressed in the window are told as `key::CODE` + evdev
+    /// code with the modifiers held, and the system's shortcuts do not act (`WIN_TEXT_SHORTCUT`, include/win.h).
+    pub fn capture_shortcut(&mut self) {
+        self.set_text_mode(3);
     }
 
     /// A label and color swatches row, the swatches against the right edge.

@@ -57,7 +57,7 @@ pub fn get_bool(key: &str, default: bool) -> bool {
 
 /// The text of a setting; `None` if it is not set.
 pub fn get_string(key: &str) -> Option<String> {
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 256];
     let n = unsafe { setting_get_str(z(key).as_ptr() as *const c_char, buf.as_mut_ptr(), buf.len() as c_int) };
     if n < 0 {
         None
@@ -131,12 +131,44 @@ extern "C" {
     fn time_now() -> u32;
     fn time_format(buf: *mut u8, n: usize, t: u32, utc: bool) -> c_int;
     fn time_zone_reload();
+    fn time_sync_state() -> c_int;
+    fn time_sync_now();
+    fn time_server_set(server: *const c_char) -> c_int;
     fn sys_tz_table(buf: *mut u8, max: c_int) -> c_int;
 }
 
 /// Set the clock from "YYYY-MM-DD HH:MM[:SS]" in local time.
 pub fn set_time_local(text: &str) -> bool {
     unsafe { sys_set_time_local(z(text).as_ptr() as *const c_char) == 0 }
+}
+
+/// What the last run of the time synchronisation came to (`TIME_SYNC_*` of include/c3os_syscall.h).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TimeSync {
+    Idle,
+    Running,
+    Done,
+    Failed,
+}
+
+/// The state of the time synchronisation. For the OS's own apps, like the two calls below.
+pub fn time_sync() -> TimeSync {
+    match unsafe { time_sync_state() } {
+        1 => TimeSync::Running,
+        2 => TimeSync::Done,
+        3 => TimeSync::Failed,
+        _ => TimeSync::Idle,
+    }
+}
+
+/// Ask the time server now. Nothing while the setting "time.auto" is off.
+pub fn sync_time() {
+    unsafe { time_sync_now() }
+}
+
+/// Change the time server ("host" or "host:port", "" for the default) and ask it. `false`: not a server name.
+pub fn set_time_server(server: &str) -> bool {
+    unsafe { time_server_set(z(server).as_ptr() as *const c_char) == 0 }
 }
 
 /// The time in UTC, in seconds since 1970, or 0 while the clock is not set.

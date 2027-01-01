@@ -37,6 +37,8 @@ pub const MOD_MASK: u8 = 0x0F;
 ///
 /// SDK: stable (window)
 pub mod key {
+    /// What `Ui::capture_shortcut` asks for: `CODE` + the evdev code of the key.
+    pub const CODE: u32 = 0x200;
     pub const BACKSPACE: u32 = 0x100;
     pub const TAB: u32 = 0x101;
     pub const ENTER: u32 = 0x102;

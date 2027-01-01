@@ -15,7 +15,7 @@ static void put_num(putc_fn put, void *ctx, uint64_t v, int base, bool upper, bo
     if (left) while (len < width) { put(ctx, ' '); width--; }
 }
 
-/* Supports: %c %s %d %i %u %o %x %X %p %%, flags '-' '0', width, l / ll / z */
+/* Supports: %c %s %d %i %u %o %x %X %p %%, flags '-' '0', width, precision of %s (.N or .*), l / ll / z */
 void kvfmt(putc_fn put, void *ctx, const char *fmt, va_list ap)
 {
     for (; *fmt; fmt++) {
@@ -29,6 +29,12 @@ void kvfmt(putc_fn put, void *ctx, const char *fmt, va_list ap)
             else break;
         }
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+        int precision = -1;                     /* none; only %s reads it */
+        if (*fmt == '.') {
+            precision = 0;
+            if (*++fmt == '*') precision = va_arg(ap, int), fmt++;
+            else while (*fmt >= '0' && *fmt <= '9') precision = precision * 10 + (*fmt++ - '0');
+        }
         while (*fmt == 'l') { lng++; fmt++; }
         if (*fmt == 'z') { lng = 1; fmt++; }
         switch (*fmt) {
@@ -36,9 +42,10 @@ void kvfmt(putc_fn put, void *ctx, const char *fmt, va_list ap)
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
-            int len = (int)strlen(s);
+            int len = 0;                        /* with a precision 's' need not end in a zero */
+            while ((precision < 0 || len < precision) && s[len]) len++;
             if (!left) while (len < width) { put(ctx, ' '); width--; }
-            while (*s) put(ctx, *s++);
+            for (int i = 0; i < len; i++) put(ctx, s[i]);
             if (left) while (len < width) { put(ctx, ' '); width--; }
             break;
         }

@@ -337,7 +337,11 @@ enum { C3_SYS_SET_TIME_LOCAL = 1, C3_SYS_USER_ADD, C3_SYS_USER_PASSWORD, C3_SYS_
        C3_SYS_USER_FULL_NAME = 11, C3_SYS_USER_AUTOLOGIN = 13,
        C3_SYS_USER_PICTURE = 14,
        C3_SYS_END_REQUEST = 12,
-       C3_SYS_USER_PICTURE_IMAGE = 15 };  /* (name, AVATAR_OWN_BYTES of pixels) */
+       C3_SYS_USER_PICTURE_IMAGE = 15,    /* (name, AVATAR_OWN_BYTES of pixels) */
+       C3_SYS_TIME_SYNC = 16,             /* (now): ask the time server now if now != 0; returns TIME_SYNC_* */
+       C3_SYS_TIME_SERVER = 17 };         /* (const char *server): write /etc/ntp.conf and ask it */
+/* What the last run of the time synchronisation came to */
+enum { TIME_SYNC_IDLE, TIME_SYNC_RUNNING, TIME_SYNC_OK, TIME_SYNC_FAILED };
 /* C3_SYS_END_REQUEST (restart): as POWEROFF and REBOOT, but the apps and the person are asked first */
 
 /* One entry of C3_batch. The kernel fills in result. A batch stops at the first failing call when

@@ -280,7 +280,7 @@ impl Ui {
         let (mut sy, on_bar) = self.sb_input(list.id, &body, list.sy, max_scroll, n * MENU_ROW_H);
         self.pressed = was_pressed;
         if let Some(h) = &held {
-            sy -= h.scroll * MENU_ROW_H;
+            sy -= super::wheel_px(h.scroll, h.scroll_px, MENU_ROW_H);
         }
         sy = sy.clamp(0, max_scroll);
         let row_w = if max_scroll > 0 { body.w - SCROLL_W } else { body.w };
