@@ -389,7 +389,13 @@ struct c3_syspage {
  * kernel has no modules. */
 #define C3_driver_install   0x10B4  /* (const char *path, char *why, max, const char *repo) */
 #define C3_driver_remove    0x10B5  /* (const char *name, char *why, max) */
+/* Device firmware (docs/firmware.md): keep the file at path as /data/firmware/name. For a caller that is not root
+ * an administrator's consent "firmware-install" to these bytes and this name; only root removes. */
+#define C3_firmware_install 0x10BA  /* (const char *path, const char *name, char *why, max) */
+#define C3_firmware_remove  0x10BB  /* (const char *name, char *why, max) */
 /* repo: the id of the added repository the file comes from, whose signers then count too; NULL: the vendor's only */
+int c3_firmware_install(const char *path, const char *name, char *why, int max);
+int c3_firmware_remove(const char *name, char *why, int max);
 int c3_driver_install(const char *path, const char *repo, char *why, int max);
 int c3_driver_remove(const char *name, char *why, int max);
 /* The driver repository of MeoOS: its address ("" = this build has none) and the key that signs
