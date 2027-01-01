@@ -1,12 +1,16 @@
-//! Pieces of a settings window that `ui.rs` does not have yet, built from theme tokens and public layout calls
-//! only: the sidebar with glyphs on its tiles, a panel placed as the design places it, right-aligned controls,
-//! the status, meter and switch-table rows, and the footer buttons.
+//! Pieces of a settings window that `ui.rs` does not have yet, built from theme tokens: the sidebar with glyphs on its tiles, a panel placed as the design places it, right-aligned controls,
+//! the status, meter, slider and switch-table rows, the list of choices and the footer buttons. The slider row and the
+//! list share their input handling with `ui.rs`.
 use crate::gfx::{font_height, text_width, Color, Font};
-use crate::ui::{theme, Rect, Ui};
+use crate::ui::{fit_text, key, theme, Icon, Rect, Ui};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// From the layout position to a panel's top border, what its title takes of it aside.
 const SECTION_LEAD: i32 = 10;
+
+/// The size of the icons in `choice_rows`.
+const ICON12: i32 = 12;
 
 /// Width of the label of a `meter_row` and of its value: the columns the design draws.
 const METER_LABEL_W: i32 = 56;
@@ -24,21 +28,8 @@ impl Ui {
     /// `sidebar` with a 10 px line icon on every tile. Items are (label, tile color, icon name); "-" is a
     /// separator. Call it where the layout has no gap between widgets (after `edge_to_edge`).
     pub fn sidebar_glyphs(&mut self, items: &[(&str, Color, &str)], selected: &mut usize) -> bool {
-        let at = self.place(0, 0);
-        let plain: Vec<(&str, Color)> = items.iter().map(|i| (i.0, i.1)).collect();
-        let changed = self.sidebar(&plain, selected);
-        let inset = (theme::ICON_TILE - theme::ICON_GLYPH) / 2;
-        let mut y = at.y;
-        for (label, _, glyph) in items {
-            if *label == "-" {
-                y += 2 * theme::SP2 + theme::BORDER;
-                continue;
-            }
-            let top = y + (theme::ROW_H - theme::ICON_TILE) / 2;
-            self.canvas().icon10(glyph, at.x + theme::CELL_PAD + inset, top + inset, theme::on_accent());
-            y += theme::ROW_H;
-        }
-        changed
+        let rows: Vec<(&str, Option<Color>, Icon, &str)> = items.iter().map(|i| (i.0, Some(i.1), Icon::None, i.2)).collect();
+        self.sidebar_rows(&rows, selected)
     }
 
     /// A titled panel of a settings page, `h` high, with the space the design leaves above it: from the page's
@@ -46,6 +37,60 @@ impl Ui {
     pub fn section(&mut self, title: &str, h: i32, f: impl FnOnce(&mut Ui)) {
         self.spacer(SECTION_LEAD - font_height(Font::Small) / 2);
         self.group(title, h, f);
+    }
+
+    /// A label and slider row with fixed columns, so that the sliders of a panel line up: a track of `track_w`
+    /// pixels, then the value's text (`text` gets the value, 0 to 100) right-aligned in `value_w` pixels against
+    /// the right edge. Returns true while the value changes. A Tab stop; Left and Right change the value.
+    pub fn slider_row(&mut self, label: &str, value: &mut i32, track_w: i32, value_w: i32, text: impl Fn(i32) -> String) -> bool {
+        let id = self.id();
+        let w = self.width_available();
+        let r = self.place(w, theme::ROW_H);
+        self.canvas().text(Font::Body, r.x, r.y + (r.h - font_height(Font::Body)) / 2, label, theme::fg());
+        let tx1 = r.x + r.w - value_w - theme::LABEL_GAP;
+        let (tx0, kr) = (tx1 - track_w, theme::SLIDER_KNOB / 2);
+        // only the slider and its value take the pointer and the focus, not the label
+        let area = Rect { x: tx0 - kr, y: r.y, w: r.x + r.w - (tx0 - kr), h: r.h };
+        self.slider_at(id, &area, (tx0, tx1), value, text)
+    }
+
+    /// A plain list of choices in a panel, one row each as (12 px icon, name, detail): the detail stands at the
+    /// right, the chosen row is filled with the accent and the fill reaches `SP2` past the text on both sides.
+    /// Returns true when another row was chosen. One Tab stop; Up and Down change the choice.
+    pub fn choice_rows(&mut self, rows: &[(&str, &str, &str)], selected: &mut Option<usize>) -> bool {
+        let mut chosen = selected.unwrap_or(0);
+        let (focused, mut changed) = self.focus_choice(self.next_id, rows.len(), &mut chosen, key::UP, key::DOWN);
+        if changed {
+            *selected = Some(chosen);
+        }
+        for (i, (icon, name, detail)) in rows.iter().enumerate() {
+            let id = self.id();
+            let w = self.width_available();
+            let r = self.place(w, theme::ROW_H);
+            let fill = Rect { x: r.x - theme::SP2, y: r.y, w: r.w + 2 * theme::SP2, h: r.h };
+            let (hover, _, clicked) = self.press_area(id, &fill, true);
+            if clicked && *selected != Some(i) {
+                *selected = Some(i);
+                changed = true;
+            }
+            let on = *selected == Some(i);
+            let (main, dim) = if on { (theme::on_accent(), theme::on_accent()) } else { (theme::fg(), theme::text2()) };
+            if on || hover {
+                let color = if on { theme::accent() } else { theme::hover_bg() };
+                self.canvas().fill(fill.x, fill.y, fill.w, fill.h, color);
+            }
+            let name_x = r.x + theme::ICON_TILE + theme::LABEL_GAP;
+            let detail_x = r.x + r.w - text_width(Font::Small, detail);
+            let name = fit_text(Font::Body, name, detail_x - theme::LABEL_GAP - name_x);
+            let s = self.canvas();
+            s.icon12(icon, r.x + (theme::ICON_TILE - ICON12) / 2, r.y + (r.h - ICON12) / 2, main);
+            s.text(Font::Body, name_x, r.y + (r.h - font_height(Font::Body)) / 2, &name, main);
+            s.text(Font::Small, detail_x, r.y + (r.h - font_height(Font::Small)) / 2, detail, dim);
+            if on && focused {
+                self.focus_ring(&fill, theme::RADIUS_NONE, true);
+            }
+        }
+        changed
     }
 
     /// A label and segmented control row, the control against the right edge.
@@ -127,8 +172,8 @@ impl Ui {
     pub fn footer_row(&mut self, error: &str, buttons: &[(&str, ButtonKind, bool)]) -> Option<usize> {
         let widths: i32 = buttons.iter().map(|b| text_width(Font::Small, b.0) + 2 * (theme::BTN_PAD + theme::BORDER)).sum();
         let total = widths + theme::ROW_GAP * (buttons.len() as i32 - 1).max(0);
-        let room = self.height_available() - theme::CTRL_H;
-        self.spacer(room);
+        // at the bottom, or right under the content where it does not leave room (in a scroll area)
+        self.spacer((self.height_available() - theme::CTRL_H).max(0));
         let mut pressed = None;
         self.row(|ui| {
             if !error.is_empty() {

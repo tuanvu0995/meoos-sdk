@@ -19,7 +19,7 @@
 #define UI_TB_X          9      /* x of the first button's left edge: the border and UI_DS_TB_X */
 #define UI_TB_STEP      16      /* distance between button left edges */
 #define UI_MENU_H       22      /* in-window menu strip */
-#define UI_WIN_RADIUS    4      /* windows and dialogs: the control radius */
+#define UI_WIN_RADIUS    8      /* windows and dialogs */
 #define UI_POPUP_RADIUS  0      /* menus, panels and toasts are square */
 #define UI_ITEM_H       22      /* popup item */
 #define UI_SEP_H         7
@@ -132,7 +132,7 @@
 #define UI_DS_FOCUS_RING    2   /* keyboard focus ring, drawn inside the widget bounds */
 #define UI_DS_RADIUS        4   /* controls: buttons, fields, dropdowns, segmented controls, swatches, tags */
 #define UI_DS_CHECK_RADIUS  3   /* check box */
-#define UI_DS_WIN_RADIUS    4   /* windows and dialogs, all four corners: the same as controls */
+#define UI_DS_WIN_RADIUS    8   /* windows and dialogs, all four corners; a maximized window too */
 #define UI_DS_RADIUS_NONE   0   /* everything else: panels, menus, rows, bar cells, toasts */
 
 /* ---- top bar ---- */
@@ -233,6 +233,10 @@
 #define UI_DS_TASKMGR_GRAPH_H 40 /* a history graph in a panel (View > Show Details) */
 #define UI_DS_TAB_MARK      2   /* accent line on top of the active tab */
 #define UI_DS_STATUS_H     20   /* status bar; 1 px top border */
+#define UI_DS_CAPTURE_H    44   /* capture strip of Camera; 1 px top border */
+#define UI_DS_PICTURE_BG   0xFF000000u /* around a camera's picture, as around a video, in both themes */
+#define UI_DS_SHUTTER      32   /* its round shutter button */
+#define UI_DS_FLASH        0xFFFFFFFFu /* the preview at the moment a photo is taken, in both themes */
 
 /* ---- panels (outlined box with its title set into the top border) ---- */
 #define UI_DS_PANEL_PAD_X       8
@@ -262,8 +266,7 @@
 
 /* ---- colors ----
  * There are no derived shades (pressed, subtle, soft line, current line): pressed is LINE, the current line
- * of an editor is HOVER. Selection is a solid PINK fill with ON_ACCENT content. SCRIM is the only color with
- * alpha. */
+ * of an editor is HOVER. Selection is a solid PINK fill with ON_ACCENT content. No color has alpha. */
 
 /* ---- colors, dark theme ---- */
 #define UI_DS_DARK_BG          0xFF2B303Bu  /* window body */
@@ -277,7 +280,6 @@
 #define UI_DS_DARK_DESKTOP     0xFF20242Cu  /* desktop background */
 #define UI_DS_DARK_BAR_BG      0xFF2B303Bu  /* top bar, menus, notifications */
 #define UI_DS_DARK_ON_ACCENT   0xFF2B303Bu  /* text and icons on a filled accent */
-#define UI_DS_DARK_SCRIM       0x66000000u  /* veil over a window while a dialog is open */
 #define UI_DS_DARK_DANGER      0xFFD9828Au  /* fill of a danger button */
 #define UI_DS_DARK_ON_DANGER   0xFF2B303Bu  /* its label */
 #define UI_DS_DARK_DEFAULT_DISABLED    0xFF725B70u  /* fill and border of a disabled default button */
@@ -304,7 +306,6 @@
 #define UI_DS_LIGHT_DESKTOP     0xFFDAD4C3u
 #define UI_DS_LIGHT_BAR_BG      0xFFEBE7DBu
 #define UI_DS_LIGHT_ON_ACCENT   0xFF2E3440u
-#define UI_DS_LIGHT_SCRIM       0x66000000u
 #define UI_DS_LIGHT_DANGER      0xFFA2434Du
 #define UI_DS_LIGHT_ON_DANGER   0xFFFFFFFFu
 #define UI_DS_LIGHT_DEFAULT_DISABLED    0xFFE0C4CEu
@@ -349,6 +350,9 @@
 #define UI_DS_LIGHT_TEXT_RED    0xFFA2434Du
 #define UI_DS_LIGHT_TEXT_GREEN  0xFF4E6B3Au
 #define UI_DS_LIGHT_TEXT_BLUE   0xFF3F6490u
+/* a small mark of something under way, on the bar's background: the dot of Wi-Fi while it joins */
+#define UI_DS_DARK_BUSY_MARK    0xFFEBCB8Bu
+#define UI_DS_LIGHT_BUSY_MARK   0xFFA8741Au
 
 /* ---- accent colors (setting ui.accent 0-6: pink, blue, teal, green, yellow, red, graphite) ----
  * The same fills in both themes; 0, pink, is the default. A saved setting keeps its number. */

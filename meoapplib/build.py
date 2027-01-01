@@ -30,8 +30,8 @@ def ensure_os(force=False):
     """Build the MeoOS image and the system apps if they are missing. Returns the build dir."""
     meoos = env.need_meoos()
     b = env.build_dir()
-    if force or not os.path.isfile(os.path.join(b, "c3os.elf")):
-        env.need(env.CROSS_GCC, "brew install aarch64-elf-gcc")
+    if force or not os.path.isfile(os.path.join(b, env.IMAGE)):
+        env.need(env.CROSS_GCC, "brew install " + env.CROSS_GCC)
         env.need("make", "xcode-select --install")
         print("%s: building %s into %s (once; a few minutes)" % (TOOL, PRODUCT, b), file=sys.stderr)
         _run(["make", "SOC=" + env.SOC, "BUILD=" + b, _jobs()], meoos, env.tool_env(),
@@ -44,12 +44,12 @@ def ensure_library():
     that apps match the system they run in; otherwise the SDK builds its own (make does nothing if it is current).
     Returns the build dir."""
     b = env.build_dir()
-    if os.path.isfile(os.path.join(b, "c3os.elf")) and os.path.isfile(os.path.join(b, "user", "libc3.a")):
+    if os.path.isfile(os.path.join(b, env.IMAGE)) and os.path.isfile(os.path.join(b, "user", "libc3.a")):
         env.need_meoos()
         return b
-    env.need(env.CROSS_GCC, "brew install aarch64-elf-gcc")
+    env.need(env.CROSS_GCC, "brew install " + env.CROSS_GCC)
     env.need("make", "xcode-select --install")
-    _run(["make", "BUILD=" + b, "ARCH=" + env.ARCH, "CROSS=" + env.CROSS, _jobs(), "lib"], env.SDK_DIR, env.tool_env(),
+    _run(["make", "BUILD=" + b, "ARCH=" + env.SDK_ARCH, "CROSS=" + env.CROSS, _jobs(), "lib"], env.SDK_DIR, env.tool_env(),
          "building the C library for apps", "%s doctor   (then read the first error above)" % TOOL)
     return b
 
@@ -120,4 +120,5 @@ def build_app(app_dir, rebuild_os=False):
         raise MeoError("build-failed", "the build produced no program named %s in %s" % (conf["id"], out_dir),
                        "the package name in Cargo.toml must be the id in package.conf (%s), and the app must use %s::app!" % (conf["id"], CRATE))
     return {"id": conf["id"], "name": conf["name"], "version": conf["version"], "dir": conf["dir"], "elf": elf,
+            "arch": env.ARCH,
             "size": os.path.getsize(elf), "permissions": [w.strip() for w in conf.get("permissions", "").split(",") if w.strip()]}

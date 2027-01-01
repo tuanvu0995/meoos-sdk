@@ -14,6 +14,7 @@
 #define AUDIO_CHANNELS          2
 #define AUDIO_PERIOD_FRAMES     480     /* frames mixed at a time: 10 ms */
 #define AUDIO_PERIOD_SAMPLES    (AUDIO_PERIOD_FRAMES * AUDIO_CHANNELS)
+#define AUDIO_DEFAULT_VOLUME    30      /* sound.output.volume while none is saved, percent */
 #define AUDIO_RATE_MIN          8000    /* lowest stream rate; the highest is AUDIO_RATE */
 #define AUDIO_PLAY_MAX          16      /* playback streams open at the same time */
 #define AUDIO_CAP_MAX           4       /* capture streams open at the same time */
@@ -131,6 +132,27 @@ void audio_notify_sound(void);
 /* One tone of 'hz' (20..20000) for 'ms' (1..10000) milliseconds, at the alert volume. Returns at once. */
 int  audio_beep(unsigned hz, unsigned ms);
 
+/* The outputs of the sound device (jacks, built-in speakers, a monitor). One of those plugged in is used. */
+#define AUDIO_PORT_MAX          4
+#define AUDIO_PORT_KIND_LEN     12          /* a kind's saved name with its zero */
+enum audio_port_kind  { AUDIO_PORT_SPEAKERS, AUDIO_PORT_HEADPHONES, AUDIO_PORT_MONITOR };
+enum audio_port_place { AUDIO_PLACE_BUILTIN, AUDIO_PLACE_REAR, AUDIO_PLACE_FRONT, AUDIO_PLACE_HDMI };
+struct audio_port {
+    uint8_t id;                             /* 1..AUDIO_PORT_MAX, the same as long as the system runs */
+    uint8_t kind, place;                    /* enum audio_port_kind, enum audio_port_place */
+    uint8_t plugged, current;               /* 0 or 1 */
+    uint8_t held;                           /* 1: listed, but only audio_port_select() takes it */
+    char    name[32];                       /* a monitor's own name, else empty */
+};
+/* The outputs as last looked at (every half second): at most 'max' of them; returns how many. Never waits for
+ * the hardware. */
+int  audio_ports(struct audio_port *list, int max);
+/* Use output 'id' and save the choice (sound.output.device). 0, or AUDIO_E_INVAL: there is none plugged in
+ * with that id. */
+int  audio_port_select(int id);
+/* Called by system_shutdown() while files can still be written. */
+void audio_shutdown(void);
+
 /* Where the sound goes (/proc/audio "output", and C3_MIXER_READ_OUTPUT of /dev/mixer). STALLED: the device
  * takes no samples; streams and tones go on by the clock and are not heard. It says how things were the
  * last time something played. */
@@ -138,6 +160,8 @@ enum audio_output { AUDIO_OUTPUT_NONE, AUDIO_OUTPUT_OK, AUDIO_OUTPUT_STALLED };
 enum audio_output audio_output_state(void);
 /* For tests: while on, the audio layer behaves as if the device took no more samples. */
 void audio_debug_fault(bool on);
+/* Another: ignore the device's interrupts until audio_debug_fault(false), to show that polling alone is enough */
+void audio_debug_deaf(void);
 
 /* Microphone indicator: is a capture stream from the device open, and which tasks own them (ids written to
  * owners[], the number written is returned). */

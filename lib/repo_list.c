@@ -1,111 +1,8 @@
 /* The signed list of a package repository (include/repo_list.h). */
 #include "repo_list.h"
+#include "list_text.h"
 #include "sha256.h"
 #include "monocypher-ed25519.h"
-
-#define LINE_MAX 320
-
-static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
-
-static bool same(const char *a, const char *b)
-{
-    while (*a && *a == *b) a++, b++;
-    return *a == *b;
-}
-
-/* The next line of the text into buf, without its newline. 1, 0 at the end, -1 for a line that is too long, has
- * no newline or holds a control character. */
-static int next_line(const char *text, size_t n, size_t *at, char buf[LINE_MAX])
-{
-    size_t k = 0;
-    if (*at >= n) return 0;
-    for (; *at < n && text[*at] != '\n'; (*at)++) {
-        unsigned char c = (unsigned char)text[*at];
-        if (c < 0x20 || c == 0x7f || k + 1 >= LINE_MAX) return -1;
-        buf[k++] = (char)c;
-    }
-    if (*at >= n) return -1;
-    (*at)++;
-    buf[k] = 0;
-    return 1;
-}
-
-/* The next word of a line, cut off in place; NULL at the end or for an empty one */
-static char *word(char **at)
-{
-    char *p = *at, *e = p;
-    while (*e && *e != ' ') e++;
-    if (e == p) return NULL;
-    *at = *e ? e + 1 : e;
-    *e = 0;
-    return p;
-}
-
-/* "<key> <rest>": the rest, or NULL if the line is not of this key */
-static char *value(char *line, const char *key)
-{
-    while (*key && *line == *key) line++, key++;
-    return !*key && *line == ' ' && line[1] ? line + 1 : NULL;
-}
-
-static bool number(const char *s, uint32_t max, uint32_t *out)
-{
-    uint64_t v = 0;
-    if (!*s) return false;
-    for (; *s; s++) {
-        if (*s < '0' || *s > '9') return false;
-        v = v * 10 + (uint32_t)(*s - '0');
-        if (v > max) return false;
-    }
-    *out = (uint32_t)v;
-    return true;
-}
-
-static int nibble(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
-
-static bool hex(const char *s, uint8_t *out, size_t bytes)
-{
-    if (slen(s) != 2 * bytes) return false;
-    for (size_t i = 0; i < bytes; i++) {
-        int h = nibble(s[2 * i]), l = nibble(s[2 * i + 1]);
-        if (h < 0 || l < 0) return false;
-        out[i] = (uint8_t)(h << 4 | l);
-    }
-    return true;
-}
-
-/* A name that is shown to a user: nothing that could pass for other letters */
-static bool printable(const char *s)
-{
-    for (; *s; s++) if (*s < 0x20 || *s > 0x7e) return false;
-    return true;
-}
-
-static bool copy(char *out, size_t max, const char *s)
-{
-    size_t n = slen(s);
-    if (!n || n >= max) return false;
-    for (size_t i = 0; i <= n; i++) out[i] = s[i];
-    return true;
-}
-
-/* "YYYY-MM-DD" -> the first second after that day */
-static bool date(const char *s, uint32_t *out)
-{
-    static const uint16_t before[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
-    static const uint8_t days[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    if (slen(s) != 10 || s[4] != '-' || s[7] != '-') return false;
-    char part[11];
-    for (int i = 0; i <= 10; i++) part[i] = s[i];
-    part[4] = part[7] = 0;
-    uint32_t y, m, d;
-    if (!number(part, 2099, &y) || !number(part + 5, 12, &m) || !number(part + 8, 31, &d) || y < 2025 || !m || !d) return false;
-    bool leap = y % 4 == 0;                                     /* 2025 to 2099: no century rule */
-    if (d > days[m - 1] || (m == 2 && d == 29 && !leap)) return false;
-    uint32_t n = (y - 1970) * 365 + (y - 1969) / 4 + before[m - 1] + (leap && m > 2) + d - 1;
-    *out = (n + 1) * 86400u;
-    return true;
-}
 
 static bool id_ok(const char *id)
 {
@@ -113,33 +10,6 @@ static bool id_ok(const char *id)
     if (!n || n > 31 || id[0] == '-') return false;
     for (size_t i = 0; i < n; i++)
         if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') || id[i] == '-')) return false;
-    return true;
-}
-
-static bool version(const char *s, uint32_t *vcode)
-{
-    uint32_t part[3] = { 0, 0, 0 };
-    int k = 0, digits = 0;
-    for (; *s; s++) {
-        if (*s >= '0' && *s <= '9') {
-            part[k] = part[k] * 10 + (uint32_t)(*s - '0');
-            if (part[k] > 1023 || ++digits > 4) return false;
-        } else if (*s == '.' && digits && k < 2) { k++; digits = 0; }
-        else return false;
-    }
-    *vcode = part[0] << 20 | part[1] << 10 | part[2];
-    return digits && *vcode;
-}
-
-/* A name in the repository's folder, never a path */
-static bool file_ok(const char *s)
-{
-    size_t n = slen(s);
-    if (n < 7 || n >= REPO_FILE_MAX || s[0] == '.' || !same(s + n - 6, ".c3pkg")) return false;
-    for (size_t i = 0; i < n; i++)
-        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
-              s[i] == '.' || s[i] == '_' || s[i] == '-' || s[i] == '+'))
-            return false;
     return true;
 }
 
@@ -152,7 +22,7 @@ static bool package_line(char *rest, struct repo_package *p)
     if (!id_ok(w[0]) || !copy(p->id, sizeof(p->id), w[0]) || !version(w[1], &p->vcode) ||
         !copy(p->version, sizeof(p->version), w[1]) || !number(w[2], 65535, &abi) ||
         !number(w[4], 1u << 30, &size) || !size || !number(w[5], 1u << 30, &installed) ||
-        !hex(w[6], p->sha256, 32) || !file_ok(w[7]) || !copy(p->file, sizeof(p->file), w[7]))
+        !hex(w[6], p->sha256, 32) || !file_ok(w[7], ".c3pkg", REPO_FILE_MAX) || !copy(p->file, sizeof(p->file), w[7]))
         return false;
     p->arch = same(w[3], "aarch64") ? 1 : same(w[3], "x86_64") ? 2 : 0;
     p->abi = (uint16_t)abi;

@@ -9,6 +9,8 @@ use crate::theme::{self, BORDER};
 #[derive(Clone, Copy, Default)]
 pub struct Area {
     pub hover: bool,
+    /// The primary button is held, was pressed on it and the pointer is still on it.
+    pub pressed: bool,
     /// Pressed and released on it in this frame.
     pub clicked: bool,
     /// That click was the second of a double click.
@@ -46,8 +48,8 @@ impl Ui {
     /// left corner.
     pub fn area(&mut self, r: Rect) -> Area {
         let id = place_id(&r);
-        let (hover, _, clicked) = self.press_area(id, &r, true);
-        Area { hover, clicked, double: clicked && self.click_count() == 2, menu: hover && self.clicked_right() }
+        let (hover, down, clicked) = self.press_area(id, &r, true);
+        Area { hover, pressed: down && self.mouse_down, clicked, double: clicked && self.click_count() == 2, menu: hover && self.clicked_right() }
     }
 
     /// A horizontal slider that fills `r`, without a number: the knob's centre runs from end to end of `r`.

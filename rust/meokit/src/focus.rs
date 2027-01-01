@@ -28,6 +28,8 @@ pub struct Traversal {
     last: u32,
     next: Option<u32>,
     keep: u32,
+    keep_seen: bool,    // keep_tab() was called in this frame
+    keep_back: u32,     // the same for Shift+Tab: a text with a selection to unindent
     grabbed: bool,
     grab_seen: bool,
     trapped: bool,      // a dialog was open in the previous frame
@@ -57,7 +59,7 @@ impl Traversal {
         if let Some(k) = key {
             if k.code == key::TAB && k.mods & MOD_ALT == 0 && !self.grabbed {
                 let (ctrl, shift) = (k.mods & MOD_CTRL != 0, k.mods & MOD_SHIFT != 0);
-                if ctrl || shift || focus == 0 || focus != self.keep {
+                if ctrl || focus == 0 || focus != self.keep || (shift && focus != self.keep_back) {
                     self.dir = if shift { -1 } else { 1 };
                 }
             }
@@ -65,6 +67,8 @@ impl Traversal {
         if focus != self.keep {
             self.keep = 0;
         }
+        self.keep_back = 0;
+        self.keep_seen = false;
     }
 
     /// Is this frame's key a focus move? Widgets must then not use the key themselves.
@@ -109,6 +113,9 @@ impl Traversal {
     /// End the frame. `focus` is the focused widget now. Returns the widget that takes the focus, if it
     /// moves (0 = no widget).
     pub fn end(&mut self, focus: u32) -> Option<u32> {
+        if !self.keep_seen {
+            self.keep = 0; // ids are places: another widget may stand at this one in the next frame
+        }
         if self.trap_seen && self.last != 0 && (!self.trapped || (focus != 0 && !self.inside)) {
             return Some(if self.safe { self.first } else { self.last }); // the dialog opened, or the focus got behind it
         }
@@ -129,6 +136,12 @@ impl Traversal {
     /// The focused widget `id` types Tab itself (multi-line text): plain Tab stays with it.
     pub fn keep_tab(&mut self, id: u32) {
         self.keep = id;
+        self.keep_seen = true;
+    }
+
+    /// Shift+Tab stays with this widget too, until the next frame.
+    pub fn keep_shift_tab(&mut self, id: u32) {
+        self.keep_back = id;
     }
 
     /// The app handles the keyboard itself this frame (a terminal): no traversal, no activation.
@@ -213,6 +226,15 @@ mod tests {
         assert_eq!(frame(&mut t, &ids, 1, TAB, 2), 2);              // the rule does not stick to other widgets
         assert_eq!(frame(&mut t, &ids, 1, None, 2), 1);
         assert_eq!(frame(&mut t, &ids, 1, TAB, 2), 2);
+    }
+
+    #[test]
+    fn a_widget_that_takes_the_place_of_the_text_area_does_not_keep_tab() {
+        let mut t = Traversal::default();
+        assert_eq!(frame(&mut t, &[1, 2], 2, None, 2), 2);
+        // a bar opens above the text: a field now has the number the text area had, and the focus stays on it
+        assert_eq!(frame(&mut t, &[2, 3, 4], 2, None, 4), 2);
+        assert_eq!(frame(&mut t, &[2, 3, 4], 2, TAB, 4), 3);
     }
 
     #[test]

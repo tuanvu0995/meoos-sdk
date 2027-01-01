@@ -265,7 +265,7 @@ int pkg_scan_entry(struct pkg_scan *s, const struct pkg_file *f)
     if (f->size > s->left) return PKG_E_FORMAT;                       /* inside the file */
     s->left -= f->size;
     if (same(f->path, PKG_EXEC_NAME)) { s->exec = true; if (f->size < 64) return PKG_E_EXEC; }
-    if (same(f->path, PKG_ICON_NAME) && f->size != APPICON_BYTES) return PKG_E_ICON;
+    if (same(f->path, PKG_ICON_NAME) && f->size != APPICON_BYTES && f->size != APPICON_V2_BYTES) return PKG_E_ICON;
     if (same(f->path, "libexec")) return PKG_E_HELPER;                /* the folder's name, as a file */
     if (pkg_is_helper(f->path)) {                                     /* directly in the folder */
         if (f->size < 64 || add_helper(s, f->path + sizeof(PKG_HELPER_DIR) - 1)) return PKG_E_HELPER;
@@ -423,6 +423,57 @@ void pkg_target_words(char target[PKG_TARGET_LEN], uint32_t vcode, const char *n
     target[n] = 0;
 }
 
+void pkg_file_digest(const void *header, const uint8_t sig[PKG_SIG_LEN], uint8_t digest[32])
+{
+    struct sha256 sha;
+    sha256_init(&sha);
+    sha256_update(&sha, header, sizeof(struct pkg_header));
+    sha256_update(&sha, sig, PKG_SIG_LEN);
+    sha256_final(&sha, digest);
+}
+
+/* "sha256:<hex> <name>" */
+static void named_target(const uint8_t digest[32], const char *name, char out[PKG_FILE_TARGET_LEN])
+{
+    pkg_digest_target(digest, out);
+    size_t n = slen(out, PKG_TARGET_LEN);
+    out[n++] = ' ';
+    for (size_t i = 0; i + 1 < PKG_ID_MAX && name[i]; i++) out[n++] = name[i];
+    out[n] = 0;
+}
+
+bool pkg_file_target(pkg_read_fn read, void *ctx, const char *lib, char out[PKG_FILE_TARGET_LEN], uint8_t digest[32])
+{
+    struct pkg_header h;
+    uint8_t sig[PKG_SIG_LEN], both[32];
+    struct sha256 sha;
+    if (read(ctx, 0, &h, sizeof(h)) || h.magic != PKG_MAGIC || h.flags == PKG_HF_SYSAPP ||
+        h.total_size < sizeof(h) + PKG_SIG_LEN || read(ctx, h.total_size - PKG_SIG_LEN, sig, sizeof(sig))) return false;
+    h.id[sizeof(h.id) - 1] = 0;
+    h.name[sizeof(h.name) - 1] = 0;
+    if (!pkg_id_ok(h.id)) return false;
+    pkg_file_digest(&h, sig, digest);
+    sha256_init(&sha);
+    sha256_update(&sha, digest, 32);
+    sha256_update(&sha, lib, slen(lib, PKG_ID_MAX));
+    sha256_final(&sha, both);
+    named_target(both, h.name[0] ? h.name : h.id, out);
+    return true;
+}
+
+void pkg_remove_target(const struct pkg_info *info, unsigned flags, char out[PKG_FILE_TARGET_LEN])
+{
+    struct sha256 sha;
+    uint8_t d[32], purge = (flags & PKG_F_PURGE) != 0;
+    sha256_init(&sha);
+    sha256_update(&sha, info->id, slen(info->id, sizeof(info->id)) + 1);
+    sha256_update(&sha, info->key, slen(info->key, sizeof(info->key)));
+    sha256_update(&sha, &info->vcode, sizeof(info->vcode));
+    sha256_update(&sha, &purge, 1);
+    sha256_final(&sha, d);
+    named_target(d, info->name[0] ? info->name : info->id, out);
+}
+
 bool pkg_system_target(pkg_read_fn read, void *ctx, char out[PKG_TARGET_LEN])
 {
     struct pkg_header h;
@@ -506,6 +557,7 @@ const char *pkg_strerror(int err)
     case PKG_E_REPO_LIST: return "the repository's list is not accepted";
     case PKG_E_APP_TABLE: return "no room in the permission table";
     case PKG_E_DATA:      return "not a valid language package";
+    case PKG_E_HASH:      return "a file is not the one listed";
     }
     return "unknown error";
 }

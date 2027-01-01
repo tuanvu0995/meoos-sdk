@@ -1,6 +1,7 @@
 //! Files and directories (the kernel's VFS: the disk's file system on / and the virtual /proc and /dev).
 
 use crate::pathparts::split_entry;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
@@ -18,11 +19,12 @@ struct VStat {
     uid: u16,
     gid: u16,
     mode: u16,
+    nlink: u32,
 }
 
 #[repr(C)]
 struct VDirent {
-    name: [u8; 64],
+    name: [u8; 256],
     size: u64,
     kind: u8,
     uid: u16,
@@ -34,7 +36,7 @@ struct VDirent {
 // struct into the caller's memory, so these are the only declarations of the two in Rust: everything else goes
 // through the functions of this module.
 const _: () = assert!(core::mem::size_of::<VStat>() == 56);
-const _: () = assert!(core::mem::size_of::<VDirent>() == 80);
+const _: () = assert!(core::mem::size_of::<VDirent>() == 272);
 
 extern "C" {
     fn vfs_getcwd(buf: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
@@ -53,9 +55,12 @@ extern "C" {
     fn vfs_rename(from: *const c_char, to: *const c_char) -> c_int;
     fn vfs_trash(path: *const c_char) -> c_int;
     fn vfs_chmod(path: *const c_char, mode: u16) -> c_int;
+    fn vfs_link(from: *const c_char, to: *const c_char) -> c_int;
+    fn vfs_symlink(target: *const c_char, path: *const c_char) -> c_int;
     fn vfs_create_new(path: *const c_char) -> c_int;
     fn vfs_fsync(fd: c_int) -> c_int;
     fn vfs_statfs(block_size: *mut u32, blocks: *mut u64, used: *mut u64) -> c_int;
+    fn vfs_statfs_at(path: *const u8, block_size: *mut u32, blocks: *mut u64, used: *mut u64) -> c_int;
     fn vfs_strerror(err: c_int) -> *const c_char;
     // symbolic links (user/include/c3os.h)
     fn vfs_stat_follow(path: *const c_char, st: *mut VStat) -> c_int;
@@ -70,6 +75,7 @@ extern "C" {
     fn vfs_open_at(dir: c_int, name: *const c_char, flags: c_int) -> c_int;
     fn vfs_stat_at(dir: c_int, name: *const c_char, st: *mut VStat) -> c_int;
     fn vfs_mkdir_at(dir: c_int, name: *const c_char) -> c_int;
+    fn vfs_symlink_at(target: *const c_char, dir: c_int, name: *const c_char) -> c_int;
     fn vfs_remove_at(dir: c_int, name: *const c_char, is_dir: c_int) -> c_int;
     fn vfs_rename_at(dir: c_int, name: *const c_char, to_dir: c_int, to_name: *const c_char) -> c_int;
     fn vfs_link_text_at(dir: c_int, name: *const c_char, buf: *mut u8, max: c_int) -> c_int;
@@ -145,12 +151,12 @@ impl Error {
 const IO_CHUNK: usize = 16384;
 
 /// Longest path the kernel accepts, including the terminating zero (VPATH_MAX).
-pub const PATH_MAX: usize = 128;
+pub const PATH_MAX: usize = 1024;
 /// Longest file name, including the terminating zero (VNAME_MAX).
-pub const NAME_MAX: usize = 64;
+pub const NAME_MAX: usize = 256;
 
-/// What the functions of `fs` that can fail return. Paths are absolute, separated by `/`, at most 127 bytes; names
-/// at most 63 bytes.
+/// What the functions of `fs` that can fail return. Paths are absolute, separated by `/`, at most 1023 bytes; names
+/// at most 255 bytes.
 ///
 /// SDK: stable
 pub type Result<T> = core::result::Result<T, Error>;
@@ -238,6 +244,16 @@ pub fn modified(path: &str) -> Result<(i64, u32)> {
     Ok((st.mtime, st.mtime_ns))
 }
 
+/// `modified` of what the path leads to: a symbolic link at its end is followed.
+///
+/// SDK: experimental
+pub fn followed_modified(path: &str) -> Result<(i64, u32)> {
+    let p = cstr(path);
+    let mut st: VStat = unsafe { core::mem::zeroed() };
+    check(unsafe { vfs_stat_follow(p.as_ptr() as *const c_char, &mut st) })?;
+    Ok((st.mtime, st.mtime_ns))
+}
+
 /// What the file system knows of a file, without its dates; a symbolic link is not followed (unlike Rust's `std`).
 ///
 /// SDK: stable
@@ -313,7 +329,7 @@ pub fn canonicalize_for_write(path: &str) -> Result<String> {
 /// the meantime. For walks that delete, copy or unpack.
 ///
 /// A name is that of one entry: an empty one, `.`, `..` or one with a `/` in it is refused before the system is
-/// asked (`Error(-22)`). There is no `create_link` yet: it comes with `symlink` (docs/links-design.md, step 7).
+/// asked (`Error(-22)`).
 ///
 /// SDK: experimental
 pub struct Folder(c_int);
@@ -345,6 +361,14 @@ impl Folder {
         check(unsafe { vfs_open_at(self.0, n.as_ptr() as *const c_char, flags) }).map(File)
     }
 
+    /// Is `name` itself a plain file, not a link, a folder, a device or a named pipe?
+    pub(crate) fn is_plain_file(&self, name: &str) -> Result<bool> {
+        let n = entry_name(name)?;
+        let mut st: VStat = unsafe { core::mem::zeroed() };
+        check(unsafe { vfs_stat_at(self.0, n.as_ptr() as *const c_char, &mut st) })?;
+        Ok(st.kind == crate::filekind::VT_FILE)
+    }
+
     /// What `name` is itself.
     pub fn metadata(&self, name: &str) -> Result<Metadata> {
         let n = entry_name(name)?;
@@ -364,6 +388,12 @@ impl Folder {
     pub fn create_dir(&self, name: &str) -> Result<()> {
         let n = entry_name(name)?;
         check(unsafe { vfs_mkdir_at(self.0, n.as_ptr() as *const c_char) }).map(|_| ())
+    }
+
+    /// Makes the symbolic link `name` here, with `target` as its text (see [`symlink`]).
+    pub fn create_link(&self, target: &str, name: &str) -> Result<()> {
+        let (t, n) = (cstr(target), entry_name(name)?);
+        check(unsafe { vfs_symlink_at(t.as_ptr() as *const c_char, self.0, n.as_ptr() as *const c_char) }).map(|_| ())
     }
 
     /// Removes a file or a link (not what it names).
@@ -391,7 +421,8 @@ impl Folder {
         let fresh = Folder(check(unsafe { vfs_folder_again(self.0) })?);
         let mut out = Vec::new();
         loop {
-            let mut batch: [VDirent; 16] = unsafe { core::mem::zeroed() };
+            // on the heap: 16 records are more than the stack of a kernel task should carry
+            let mut batch: Vec<VDirent> = (0..16).map(|_| unsafe { core::mem::zeroed() }).collect();
             let got = check(unsafe { vfs_folder_read(fresh.0, batch.as_mut_ptr(), batch.len() as c_int) })?;
             if got == 0 {
                 return Ok(out);
@@ -427,6 +458,21 @@ fn entry_of(de: &VDirent) -> Option<Entry> {
     }
     let kind = crate::filekind::flags(de.kind);
     Some(Entry { name, size: de.size, is_dir: kind.is_dir, is_link: kind.is_link, mode: de.mode })
+}
+
+/// Give the file at `target` the second name `name`: a hard link (docs/links-design.md, section 6).
+pub fn hard_link(target: &str, name: &str) -> Result<()> {
+    let (a, b) = (cstr(target), cstr(name));
+    check(unsafe { vfs_link(a.as_ptr() as *const c_char, b.as_ptr() as *const c_char) }).map(|_| ())
+}
+
+/// Make a symbolic link at `name` whose text is `target`, as given: relative to the link's folder or absolute, and
+/// it need not exist. The link gives no access of its own: what is opened through it is checked where it leads.
+///
+/// SDK: experimental
+pub fn symlink(target: &str, name: &str) -> Result<()> {
+    let (a, b) = (cstr(target), cstr(name));
+    check(unsafe { vfs_symlink(a.as_ptr() as *const c_char, b.as_ptr() as *const c_char) }).map(|_| ())
 }
 
 /// Set the permission bits; only the owner and root may. A symbolic link at the end of the path is followed.
@@ -723,6 +769,26 @@ fn file_number(fd: c_int) -> Option<u64> {
     (unsafe { vfs_fstat_ino(fd, &mut st, &mut number) } >= 0 && number > 1).then_some(number)
 }
 
+/// The number of the file or folder at `path`, which no other on its drive has while it is there. `None`: the
+/// file system gives none, it cannot be opened for reading, or it is neither a file nor a folder (a link).
+///
+/// SDK: hidden
+pub fn number(path: &str) -> Option<u64> {
+    let meta = metadata(path).ok()?;
+    let p = cstr(path);
+    let fd = match () {
+        _ if meta.is_dir => unsafe { vfs_opendir(p.as_ptr() as *const c_char) },
+        _ if meta.is_link || meta.is_device => return None,
+        _ => unsafe { vfs_open_nofollow(p.as_ptr() as *const c_char, VO_READ) },
+    };
+    if fd < 0 {
+        return None;
+    }
+    let number = file_number(fd);
+    unsafe { vfs_close(fd) };
+    number
+}
+
 /// Opens both ends of a copy: (source, destination). The destination is emptied, so it must not be the source: by
 /// the same name, or because `from` is a link to it (`Error(-22)`, nothing is touched). A link given as `to` is not
 /// looked through: it is replaced by the copy, and what it leads to is left alone.
@@ -852,7 +918,7 @@ impl Drop for FileCopy {
     }
 }
 
-/// Folders nested deeper than this are not followed by `copy_all` / `remove_all`.
+/// Folders nested deeper than this are not followed by `copy_all`, `tree_size` and `TreeCopy`.
 pub const MAX_DEPTH: u32 = 16;
 
 /// Copy a file, or a folder with everything in it. Symbolic links are not copied, and not followed: the rest
@@ -1037,8 +1103,8 @@ pub fn tree_size(path: &str) -> Result<(u64, u32)> {
     Ok(total)
 }
 
-/// Remove a file, or a folder with everything in it. A symbolic link is removed itself. The walk holds each
-/// folder open, so that a folder swapped for a link while it runs cannot lead it elsewhere.
+/// Remove a file, or a folder with everything in it, however deep it goes. A symbolic link is removed itself.
+/// The walk holds folders open, so that a folder swapped for a link while it runs cannot lead it elsewhere.
 pub fn remove_all(path: &str) -> Result<()> {
     // "." and ".." name no entry, and behind a link they would be another tree
     let (folder, name) = split_entry(path).ok_or(Error(-22))?;
@@ -1046,22 +1112,61 @@ pub fn remove_all(path: &str) -> Result<()> {
     if !metadata(&plain)?.is_dir {
         return remove(&plain);
     }
-    let inside = Folder::open(&canonicalize(folder)?)?;
-    remove_in(&inside, name, 0)
+    let top = Folder::open(&canonicalize(folder)?)?;
+    empty_and_remove(&top, name)
 }
 
-fn remove_in(folder: &Folder, name: &str, depth: u32) -> Result<()> {
-    if !folder.metadata(name)?.is_dir {
-        return folder.remove_file(name);
+/// Folders of one removal that are open at a time: a tree of full path length is some 500 folders deep, more
+/// than a program may have open.
+const HELD_MAX: usize = 32;
+
+/// Open the folders `names` lead to, one in the other from `top`, and keep the last `HELD_MAX` of them.
+fn reopen(top: &Folder, names: &[String]) -> Result<VecDeque<Folder>> {
+    let mut held: VecDeque<Folder> = VecDeque::new();
+    for name in names {
+        let next = held.back().unwrap_or(top).open_dir(name)?;
+        if held.len() == HELD_MAX {
+            held.pop_front();
+        }
+        held.push_back(next);
     }
-    if depth >= MAX_DEPTH {
-        return Err(Error(-36));
+    Ok(held)
+}
+
+/// No recursion: kernel stacks and deep trees. What is gone already counts as removed.
+fn empty_and_remove(top: &Folder, name: &str) -> Result<()> {
+    let gone = |r: Result<()>| match r {
+        Err(e) if e == Error::NOT_FOUND => Ok(()),
+        r => r,
+    };
+    // the folders from `top` down to the one being emptied, and the last of them, open
+    let mut names = Vec::from([String::from(name)]);
+    let mut held = reopen(top, &names)?;
+    while let Some(folder) = held.back() {
+        let mut deeper = None;
+        for e in folder.entries()? {
+            if e.is_dir {
+                deeper = Some((folder.open_dir(&e.name)?, e.name));
+                break;
+            }
+            gone(folder.remove_file(&e.name))?;
+        }
+        if let Some((sub, name)) = deeper {
+            if held.len() == HELD_MAX {
+                held.pop_front();
+            }
+            held.push_back(sub);
+            names.push(name);
+            continue;
+        }
+        held.pop_back();
+        let Some(name) = names.pop() else { break };
+        if held.is_empty() && !names.is_empty() {
+            held = reopen(top, &names)?;
+        }
+        gone(held.back().unwrap_or(top).remove_dir(&name))?;
     }
-    let sub = folder.open_dir(name)?;
-    for e in sub.entries()? {
-        remove_in(&sub, &e.name, depth + 1)?;
-    }
-    folder.remove_dir(name)
+    Ok(())
 }
 
 /// Number of files and folders inside a folder, at any depth (stops counting at `limit`).
@@ -1299,7 +1404,7 @@ pub fn trash(path: &str) -> Result<()> {
 
 /// The working folder of the app: the folder of whoever started it. `None` if the system did not say.
 pub fn current_dir() -> Option<String> {
-    let mut buf = [0u8; PATH_MAX];
+    let mut buf = alloc::vec![0u8; PATH_MAX];
     if unsafe { vfs_getcwd(buf.as_mut_ptr(), buf.len() as core::ffi::c_int) } < 0 {
         return None;
     }
@@ -1353,4 +1458,46 @@ pub fn disk_usage() -> Option<(u64, u64)> {
         return None;
     }
     Some((bs as u64 * blocks, bs as u64 * used))
+}
+
+/// Used and total bytes of the volume that `path` is on.
+///
+/// SDK: experimental
+pub fn disk_usage_at(path: &str) -> Option<(u64, u64)> {
+    let mut c = alloc::vec::Vec::from(path.as_bytes());
+    c.push(0);
+    let (mut bs, mut blocks, mut used) = (0u32, 0u64, 0u64);
+    if unsafe { vfs_statfs_at(c.as_ptr(), &mut bs, &mut blocks, &mut used) } < 0 {
+        return None;
+    }
+    Some((bs as u64 * blocks, bs as u64 * used))
+}
+
+/// Being told that something was made or removed in one folder.
+pub struct FolderWatch(core::ffi::c_int);
+
+extern "C" {
+    fn c3_watch_folder(path: *const u8) -> core::ffi::c_int;
+}
+
+impl FolderWatch {
+    /// `None`: the folder cannot be watched.
+    pub fn new(path: &str) -> Option<FolderWatch> {
+        let mut c = alloc::vec::Vec::from(path.as_bytes());
+        c.push(0);
+        let fd = unsafe { c3_watch_folder(c.as_ptr()) };
+        (fd >= 0).then_some(FolderWatch(fd))
+    }
+
+    /// Sleep until something was made or removed; false: the watch is broken. For a thread of its own.
+    pub fn wait(&self) -> bool {
+        let mut records = [0u8; 512];
+        unsafe { vfs_read(self.0, records.as_mut_ptr().cast(), records.len() as u32) > 0 }
+    }
+}
+
+impl Drop for FolderWatch {
+    fn drop(&mut self) {
+        unsafe { vfs_close(self.0) };
+    }
 }

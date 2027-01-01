@@ -49,13 +49,32 @@ meoapp new my-app            # creates ./my-app from the template "minimal"
 cd my-app
 meoapp run                   # builds, starts MeoOS in QEMU without a window, installs and starts the app
 meoapp screenshot -o shot.png
-meoapp click 232 245         # the "Click me" button
+meoapp click 232 225         # the "Click me" button
 meoapp log                   # what the app printed: "clicked 1 times"
 meoapp stop                  # always stop the virtual machine when you are done
 ```
 
 Edit `src/main.rs`, then `meoapp run` again: it replaces the running session. Every command is described in
 [meoapp.md](meoapp.md).
+
+## For a PC (amd64)
+
+Every command takes `--arch amd64` (or set `MEOAPP_ARCH=amd64`). The default is `arm64`.
+
+```sh
+brew install x86_64-elf-gcc
+rustup target add x86_64-unknown-none
+meoapp package --arch amd64    # target/<id>.c3pkg for a PC
+meoapp run --arch amd64        # the same app on an emulated PC, to try it
+```
+
+`build` and `package` make only the C library for apps, into `build-sdk-amd64/`. `run` builds the whole OS
+once, which also needs `rustup target add x86_64-unknown-linux-musl`.
+
+The package is signed with a TEST key of `build-sdk-amd64/`. A system installs it (`pkg install <file>`, as
+root) only if it was built with that key: build the image for the computer with `BUILD=build-sdk-amd64`.
+
+`meoapp` itself does not run on MeoOS yet (**Planned**).
 
 ## An app's files
 
@@ -89,7 +108,7 @@ contacts. Needs MeoOS 0.1.3 or newer.
 
 ## Limits today
 
-- Target: ARM64 in QEMU only. One screen size, 800x600. The virtual machine has a network card with QEMU's
+- `run` starts QEMU only, not a real computer. One screen size, 800x600. The virtual machine has a network card with QEMU's
   user-mode network (outgoing connections work; no port of the guest is reachable from the host).
 - Every `run` is a cold boot (about 3 to 5 seconds); installing into a running system is planned with the
   on-device agent ([sdk-design.md](sdk-design.md) section 5).

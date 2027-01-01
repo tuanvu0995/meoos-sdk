@@ -1,0 +1,7 @@
+libdrm 2.4.125 (https://dri.freedesktop.org/libdrm/libdrm-2.4.125.tar.xz, SHA-256
+d4bae92797a50f81a93524762e0410a49cd84cfa0f997795bc0172ac8fb1d96a), the core library without the parts for single
+drivers, unmodified. MIT, see LICENSE. tools/libdrm/libdrm.c compiles it (docs/libdrm.md).
+
+generated_static_table_fourcc.h is what upstream's build makes:
+    python3 gen_table_fourcc.py include/drm/drm_fourcc.h generated_static_table_fourcc.h
+To update: copy the same files from the new release, make that header again and run tools/libdrm/check.sh.

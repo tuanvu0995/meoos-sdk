@@ -4,6 +4,7 @@
 //! is pure arithmetic in `crate::grid_layout`.
 
 use super::*;
+use crate::dragmodel;
 use crate::grid_layout::{label_lines, Area, GridSize, Layout, CELL_PAD_Y, MARGIN, NAME_GAP, NAME_LINE};
 
 /// Width of the name field while an item is renamed.
@@ -38,8 +39,9 @@ pub struct GridOptions<'a> {
     pub plates: bool,
     /// The item a drag would drop onto.
     pub drop_target: Option<usize>,
-    /// Draw a picture of its own in an item's tile square; false leaves the colored tile.
-    pub picture: Option<&'a mut dyn FnMut(&mut Surface, usize, Rect) -> bool>,
+    /// Draw a picture of its own in an item's tile square, over the given color; false leaves the colored
+    /// tile. Called for the items that are on screen, in the order they are drawn.
+    pub picture: Option<&'a mut dyn FnMut(&mut Surface, usize, Rect, Color) -> bool>,
     /// The items whose tile carries the mark of a shortcut: an arrow on a small square in its corner.
     pub badges: &'a [bool],
 }
@@ -101,12 +103,19 @@ impl Ui {
         }
         let mut event = TableEvent::None;
         let mut renamed = false;
+        let role = self.dnd.role();
         self.scroll_view(h, layout.height, NAME_LINE, |ui, view| {
         let id = view.id;
         let keyboard_ring = ui.focusable(id);
         if ui.autofocus && renaming.is_none() {
             ui.focus = id;
             ui.autofocus = false;
+        }
+        let step = ui.drag_scroll(role, view.rect, layout.height - view.rect.h, BAND_SCROLL);
+        view.scroll_to(view.offset + step);
+        if let Some(i) = ui.follow_arm(id) {
+            sel.set(i);
+            event = TableEvent::Select(i);
         }
         let (mx, my) = ui.mouse;
         let hover = ui.hovered(&view.rect);
@@ -115,6 +124,11 @@ impl Ui {
 
         // ---- the pointer ----
         let in_field = renaming.and_then(|i| layout.cells.get(i)).is_some_and(|c| c.contains(cx, cy));
+        ui.row_middle = None;
+        if let Some(down) = ui.middle_click.filter(|_| hover && !in_field) {
+            let item_at = |x: i32, y: i32| layout.at(x - view.rect.x, view.content_y(y));
+            ui.row_middle = item_at(mx, my).filter(|&i| item_at(down.0, down.1) == Some(i) && view.rect.contains(down.0, down.1));
+        }
         if hover && (ui.pressed || ui.right_pressed) && !in_field {
             ui.take_pointer(id);
             let hit = layout.at(cx, cy);
@@ -130,6 +144,7 @@ impl Ui {
                 match hit {
                     Some(i) if ui.press_mods & MOD_CTRL != 0 => sel.toggle(i),
                     Some(i) if ui.press_mods & MOD_SHIFT != 0 => sel.extend_to(i),
+                    Some(i) if role.source && dragmodel::keeps_selection(sel.is_selected(i), sel.count()) => {}
                     Some(i) => sel.set(i),
                     None => {
                         let base = if ui.press_mods & MOD_CTRL != 0 { sel.indices() } else { Vec::new() };
@@ -138,6 +153,9 @@ impl Ui {
                         }
                         ui.band = Some(Band { id, x: cx, y: cy, base });
                     }
+                }
+                if let Some(i) = hit.filter(|&i| role.source && sel.is_selected(i)) {
+                    ui.arm_drag(id, i, ui.press_mods & (MOD_CTRL | MOD_SHIFT) == 0 && sel.count() > 1);
                 }
                 event = match hit {
                     Some(i) if ui.double && sel.count() == 1 => TableEvent::Open(i),
@@ -208,9 +226,7 @@ impl Ui {
                     event = TableEvent::Key(k);
                 }
             } else if let Some(c) = ui.ch.and_then(char::from_u32) {
-                if c != ' ' {
-                    event = TableEvent::Char(c); // Space is kept for a preview
-                }
+                event = TableEvent::Char(c); // Space too: the caller may open a preview with it
             }
         }
         if reveal {
@@ -219,8 +235,19 @@ impl Ui {
             }
         }
 
+        if let Some(to) = ui.scroll_to.take() {
+            view.scroll_to(to);
+        }
+
         // ---- draw ----
         let r = view.rect;
+        ui.list_scroll = view.offset;
+        let offset = view.offset;
+        let lit = ui.dnd.zone(role.zone, r, |x, y| {
+            let i = layout.at(x - r.x, y - r.y + offset)?;
+            let c = &layout.cells[i];
+            Some((i, Rect { x: r.x + c.x, y: r.y + c.y - offset, w: c.w, h: c.h }))
+        });
         if background {
             ui.surf.fill(r.x, r.y, r.w, r.h, bg());
         }
@@ -235,10 +262,12 @@ impl Ui {
                 continue;
             }
             let (x, y) = (r.x + c.x, view.screen_y(c.y));
-            let is_sel = sel.is_selected(i) && renaming != Some(i);
-            let on_sel = is_sel && active;
             let hot = hover && band_area.is_none() && c.contains(cx, cy);
-            let target = drop_target == Some(i);
+            let target = drop_target == Some(i) || lit == Some(i);
+            // no selection fill while the item is dragged away or is itself the target of a drop
+            let lifted = item.dim && ui.dnd.lifting();
+            let is_sel = sel.is_selected(i) && renaming != Some(i) && !target && !lifted;
+            let on_sel = is_sel && active;
             let under = if on_sel {
                 accent()
             } else if is_sel {
@@ -252,12 +281,14 @@ impl Ui {
                 ui.surf.fill(x, y, c.w, c.h, under);
             }
             if target {
-                ui.surf.border(x, y, c.w, c.h, RADIUS_NONE, BORDER, accent());
+                ui.surf.border(x, y, c.w, c.h, RADIUS_NONE, BORDER, accent_line());
             }
             let tile = Rect { x: x + (c.w - size.tile()) / 2, y: y + CELL_PAD_Y, w: size.tile(), h: size.tile() };
-            let drawn = picture.as_mut().is_some_and(|p| p(&mut ui.surf, i, tile));
+            let drawn = picture.as_mut().is_some_and(|p| p(&mut ui.surf, i, tile, under));
             if !drawn {
-                if let Some(color) = tile_color(item.icon) {
+                if let Some(name) = art_name(item.icon) {
+                    crate::appicon::draw_system(&mut ui.surf, tile.x, tile.y, tile.w, name);
+                } else if let Some(color) = tile_color(item.icon) {
                     let inset = (size.tile() - size.glyph()) / 2;
                     ui.surf.rrect(tile.x, tile.y, tile.w, tile.h, RADIUS, color);
                     ui.surf.icon(size.glyph(), icon_name(item.icon), tile.x + inset, tile.y + inset, on_accent());
@@ -288,7 +319,7 @@ impl Ui {
                     ui.surf.text(Font::Small, tx, line_y, &text, ink);
                 }
             }
-            if focused && ui.focused && keyboard_ring && sel.cursor == Some(i) && renaming.is_none() {
+            if focused && ui.focused && keyboard_ring && sel.cursor == Some(i) && renaming.is_none() && !(item.dim && ui.dnd.lifting()) {
                 // at the cell's edge, in the text color of what it stands on
                 ui.surf.border(x, y, c.w, c.h, RADIUS_NONE, FOCUS_RING, if on_sel { on_accent() } else { accent_line() });
             }

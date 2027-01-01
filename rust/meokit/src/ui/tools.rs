@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The height of `section_row` and the size of its chevron.
+const SECTION_H: i32 = 24;
+const ICON12: i32 = 12;
+
 /// What the pointer does on an area of the app's own (`Ui::pointer_area`).
 #[derive(Clone, Copy, Default)]
 pub struct Pointer {
@@ -41,6 +45,23 @@ impl Ui {
         }
         self.surf.icon10(name, r.x + (r.w - ICON10) / 2, r.y + (r.h - ICON10) / 2, ink);
         self.ring(&r, on);
+        clicked
+    }
+
+    /// The heading of a section that opens and closes: a row as wide as the room with a line on top (8 px short of
+    /// both ends), a chevron and the name in bold. True when it was chosen.
+    pub fn section_row(&mut self, name: &str, open: bool) -> bool {
+        let id = self.id();
+        let w = self.width_available();
+        let r = self.place(w, SECTION_H);
+        let (hover, _, clicked) = self.click_area(id, &r, true);
+        if hover {
+            self.surf.fill(r.x, r.y, r.w, r.h, hover_bg());
+        }
+        self.surf.fill(r.x + SP4, r.y, r.w - 2 * SP4, BORDER, line());
+        self.surf.icon12(if open { "down" } else { "fwd" }, r.x + SP4, r.y + (r.h - ICON12) / 2, fg());
+        self.surf.text(Font::Bold, r.x + SP4 + ICON12 + SP4, r.y + (r.h - font_height(Font::Bold)) / 2, name, fg());
+        self.ring(&r, false);
         clicked
     }
 

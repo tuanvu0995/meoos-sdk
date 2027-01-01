@@ -7,7 +7,8 @@ Every command of the [SDK](sdk.md)'s tool, how to work with a running app, the J
 
 Every command accepts `--json` and `--help`. Commands that work on an app take `--app DIR` (default: the
 current directory). Commands that work on a running system take `--session NAME` (default: the session of the
-app in the current directory, or the only one running).
+app in the current directory, or the only one running). Every command but `new` accepts `--arch arm64|amd64` (default:
+`$MEOAPP_ARCH`, else `arm64`); a session belongs to the processor it was started for ([sdk.md](sdk.md#for-a-pc-amd64)).
 
 | Command | Does |
 |---|---|
@@ -66,7 +67,7 @@ the linker names the missing function. App menus are accepted but not drawn; the
   password, in the session's own disk only), signs it in on the screen (`session login dev -n`) and becomes it on
   the console (`su dev`), as the OS's own tests do. The app therefore runs with an ordinary user's rights.
 - **Finding where to click:** take a screenshot and read the position from it. The screen is 800x600. A new
-  window is placed by the system; a 320x200 window of the `minimal` template has its button near (232, 245).
+  window is placed by the system; a 320x200 window of the `minimal` template has its button near (232, 225).
   Take the screenshot in the state you will click in: widgets move when the text above them changes.
 - **Keyboard focus:** typing goes to the focused widget. Click a text input first, or let the app call
   `ui.autofocus()` on its first frame (the `widgets` and `files` templates do).
@@ -86,7 +87,7 @@ Failure: `{"ok": false, "command": "<name>", "error": {"code": "<word>", "messag
 |---|---|
 | `doctor` | `ready` (bool), `checks` (list of `{name, ok, detail, fix}`), `sdk_root`, `build_dir` |
 | `new` | `dir`, `id`, `name`, `template`, `files` (list), `next` |
-| `build` | `id`, `name`, `version`, `dir`, `elf` (path of the program), `size` (bytes), `permissions` (list) |
+| `build` | `id`, `name`, `version`, `dir`, `arch`, `elf` (path of the program), `size` (bytes), `permissions` (list) |
 | `run` | `session`, `app_id`, `app_pid`, `qemu_pid`, `installed` (list of files), `boot_seconds`, `screen` (`[800, 600]`), `log` (path of the console log), `next` |
 | `preview` | `id`, `shot` (the PNG's path, or null) |
 | `screenshot` | `session`, `file`, `width`, `height` |

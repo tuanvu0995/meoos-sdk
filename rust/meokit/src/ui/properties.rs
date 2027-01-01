@@ -20,13 +20,25 @@ impl Ui {
     /// A 48 px tile with the glyph of `icon` (`Icon::GridView` in teal stands for several items), the name in
     /// bold and the kind under it.
     pub fn property_header(&mut self, icon: Icon, name: &str, kind: &str) {
+        self.property_header_with(icon, name, kind, |_, _, _| false);
+    }
+
+    /// `property_header` for a thing with a picture of its own: `picture` draws it in the 48 px square, over
+    /// the given color. While it returns false, the tile of `icon` is shown.
+    pub fn property_header_with(&mut self, icon: Icon, name: &str, kind: &str, picture: impl FnOnce(&mut Surface, Rect, Color) -> bool) {
         let w = self.width_available();
         let r = self.place(w, HEADER_H);
         let (x, y) = (r.x + HEADER_PAD, r.y + HEADER_PAD);
-        let color = if icon == Icon::GridView { teal() } else { tile_color(icon).unwrap_or_else(blue) };
-        self.surf.rrect(x, y, TILE, TILE, RADIUS, color);
-        let inset = (TILE - GLYPH) / 2;
-        self.surf.icon(GLYPH, icon_name(icon), x + inset, y + inset, on_accent());
+        if !picture(&mut self.surf, Rect { x, y, w: TILE, h: TILE }, bg()) {
+            if let Some(name) = art_name(icon) {
+                crate::appicon::draw_system(&mut self.surf, x, y, TILE, name);
+            } else {
+                let color = if icon == Icon::GridView { teal() } else { tile_color(icon).unwrap_or_else(blue) };
+                self.surf.rrect(x, y, TILE, TILE, RADIUS, color);
+                let inset = (TILE - GLYPH) / 2;
+                self.surf.icon(GLYPH, icon_name(icon), x + inset, y + inset, on_accent());
+            }
+        }
         let tx = x + TILE + HEADER_PAD;
         let room = r.x + r.w - HEADER_PAD - tx;
         let (bold, small) = (font_height(Font::Bold), font_height(Font::Body));

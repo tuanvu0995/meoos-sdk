@@ -85,15 +85,18 @@ def find(name=None, app_id=None):
 
 
 def qemu_args(session):
-    """The machine of `make qemu-nographic` (QEMU_ARGS in soc/qemu-virt/soc.mk), with the console and the control
-    protocol on Unix sockets instead of stdio. Keep the device list in step with soc.mk."""
-    return [env.QEMU, "-M", "virt,gic-version=2", "-accel", "tcg", "-cpu", "cortex-a57", "-m", "128M",
-            "-kernel", os.path.join(env.build_dir(), "c3os.elf"),
-            "-device", "ramfb", "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device",
-            "-global", "virtio-mmio.force-legacy=false",
-            "-drive", "file=%s,if=none,format=raw,id=hd0" % session["disk"], "-device", "virtio-blk-device,drive=hd0",
+    """The machine of `make qemu-nographic` (QEMU_ARGS in the soc.mk of the processor), with the console and the
+    control protocol on Unix sockets instead of stdio. Keep the device lists in step with soc.mk."""
+    if env.ARCH == "amd64":
+        machine, bus = ["-M", "q35", "-cpu", "max", "-m", "512M", "-vga", "none"], "pci"
+    else:
+        machine, bus = ["-M", "virt,gic-version=2", "-cpu", "cortex-a57", "-m", "128M",
+                        "-global", "virtio-mmio.force-legacy=false"], "device"
+    return [env.QEMU, *machine, "-accel", "tcg", "-kernel", os.path.join(env.build_dir(), env.IMAGE),
+            "-device", "ramfb", "-device", "virtio-keyboard-" + bus, "-device", "virtio-tablet-" + bus,
+            "-drive", "file=%s,if=none,format=raw,id=hd0" % session["disk"], "-device", "virtio-blk-%s,drive=hd0" % bus,
             # user-mode network for the app's outgoing connections; no port of the guest is forwarded to the host
-            "-netdev", "user,id=n0", "-device", "virtio-net-device,netdev=n0", "-device", "virtio-rng-device",
+            "-netdev", "user,id=n0", "-device", "virtio-net-%s,netdev=n0" % bus, "-device", "virtio-rng-" + bus,
             "-display", "none", "-monitor", "none",
             "-chardev", "socket,id=con,path=%s,server=on,wait=off,logfile=%s,logappend=off" % (session["console"], session["log"]),
             "-serial", "chardev:con", "-qmp", "unix:%s,server=on,wait=off" % session["qmp"]]

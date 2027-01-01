@@ -33,7 +33,8 @@ int    snprintf(char *buf, size_t n, const char *fmt, ...) __attribute__((format
 int    vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
 int    ksnprintf(char *buf, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
-extern int errno;              /* C3_ENOMEM after malloc, calloc or realloc returned NULL */
+int *__errno_location(void);     /* each thread's own (user/lib/thread.c) */
+#define errno (*__errno_location())     /* C3_ENOMEM after malloc, calloc or realloc returned NULL */
 void  *malloc(size_t n);
 void  *calloc(size_t n, size_t size);
 void  *realloc(void *p, size_t n);
@@ -69,6 +70,12 @@ int  pipe2(int fds[2], int flags);                  /* flags: C3_O_NONBLOCK */
 int  c3_spawn(const struct c3_spawn *req);          /* the child's pid; system apps only */
 int  waitpid(int pid, int *status, int options);    /* own children: pid > 0 or -1; options: C3_WNOHANG */
 int  proc_kill(int pid);                            /* kill(2); of an own child it needs no permission */
+/* Process groups (docs/kernel/signals.md, "Process groups"). All answer 0 or a group, else -errno. */
+int  setpgid(int pid, int group);                   /* the caller (0) or a child; group 0: of its own number */
+int  getpgid(int pid);                              /* of the caller (0) or a descendant */
+int  killpg(int group, int sig);
+int  tcsetpgrp(int fd, int group);                  /* who gets the terminal's Ctrl-C */
+int  tcgetpgrp(int fd);
 int  fd_nonblock(int fd, bool on);
 const char *getenv(const char *name);
 int  app_launch(const char *command_line);                  /* start an app; its pid or a negative error */
@@ -76,6 +83,7 @@ int  app_launch(const char *command_line);                  /* start an app; its
 /* ---- waiting for several things (user/lib/poll.c): ppoll() of Linux ---- */
 struct c3_pollfd { int32_t fd; int16_t events, revents; };
 enum { C3_POLLIN = 1, C3_POLLOUT = 4, C3_POLLERR = 8, C3_POLLHUP = 16, C3_POLLNVAL = 32 };     /* Linux's */
+int  c3_watch_folder(const char *path);        /* read(): waits until something is made or removed in it; <0: -errno */
 int  c3_poll(struct c3_pollfd *fds, unsigned n, int timeout_ms);   /* timeout -1: no limit; how many are ready, 0
                                                                      when the time is up, or -errno */
 int  c3_eventfd(unsigned initial, int flags);       /* flags: C3_EFD_*; a descriptor or -errno */
@@ -98,11 +106,11 @@ uint32_t time_now(void);                /* UTC seconds since 1970, 0 while the c
 int      time_format(char *buf, size_t n, uint32_t t, bool utc);
 
 /* ---- files (negative results are -errno, see vfs_strerror) ---- */
-#define VPATH_MAX 128
-#define VNAME_MAX 64
+#define VPATH_MAX 1024      /* bytes of a path and of a name, the final 0 included (include/vfs.h) */
+#define VNAME_MAX 256
 enum { VO_READ = 1, VO_WRITE = 2, VO_CREAT = 4, VO_TRUNC = 8, VO_APPEND = 16, VO_EXCL = 32 };
-enum { VT_FILE = 1, VT_DIR = 2, VT_DEV = 3, VT_LINK = 4 };        /* VT_LINK: a symbolic link itself */
-/* The same layout as the kernel's include/vfs.h (C3_readdir copies struct vdirent as it is). Times: seconds since
+enum { VT_FILE = 1, VT_DIR = 2, VT_DEV = 3, VT_LINK = 4, VT_FIFO = 5, VT_SOCK = 6 };        /* VT_LINK: a symbolic link itself */
+/* The same layout as the kernel's include/vfs.h (C3_readdir2 copies struct vdirent as it is). Times: seconds since
  * 1970-01-01 UTC plus nanoseconds; 0 seconds = unknown. */
 struct vstat {
     uint64_t size;
@@ -110,10 +118,11 @@ struct vstat {
     uint32_t atime_ns, mtime_ns, ctime_ns;
     uint8_t  type;
     uint16_t uid, gid, mode;
+    uint32_t nlink;                     /* names of the file (hard links); 1 for a folder */
 };
 struct vdirent { char name[VNAME_MAX]; uint64_t size; uint8_t type; uint16_t uid, gid, mode; };
 /* rust/meokit/src/fs.rs declares both structs too and asserts these sizes: change all of them together */
-_Static_assert(sizeof(struct vstat) == 56 && sizeof(struct vdirent) == 80, "layout shared with programs");
+_Static_assert(sizeof(struct vstat) == 56 && sizeof(struct vdirent) == 272, "layout shared with programs");
 int  vfs_open(const char *path, int flags);
 int  vfs_read(int fd, void *buf, uint32_t n);
 int  vfs_write(int fd, const void *buf, uint32_t n);
@@ -157,10 +166,14 @@ int  vfs_chmod(const char *path, uint16_t mode);
 int  vfs_chown(const char *path, uint16_t uid, uint16_t gid);
 int  vfs_remove(const char *path);
 int  vfs_rename(const char *from, const char *to);
+int  vfs_link(const char *from, const char *to);     /* a second name (hard link); 0 or a negative errno value */
+int  vfs_symlink(const char *target, const char *path);   /* a symbolic link with this text; 0 or a negative errno */
+int  vfs_symlink_at(const char *target, int dir, const char *name);
 int  vfs_trash(const char *path);                   /* move to the Trash of its volume; 0 or a negative errno value */
 int  vfs_chdir(const char *path);
 int  vfs_getcwd(char *buf, int max);              /* the working folder; 0 or more, or -errno */
 int  vfs_statfs(uint32_t *block_size, uint64_t *blocks, uint64_t *used);
+int  vfs_statfs_at(const char *path, uint32_t *block_size, uint64_t *blocks, uint64_t *used);    /* of the volume it is on */
 int64_t vfs_seek(int fd, int64_t off, int whence);  /* whence 0/1/2 = start/current/end; the new position */
 int64_t lseek(int fd, int64_t off, int whence);     /* POSIX names; offsets and positions are 64-bit */
 int  fsync(int fd);                                 /* what was written to this file is on the disk when it returns */

@@ -53,6 +53,45 @@ int c3_fw_get(struct c3_fw_view *out);
 int c3_fw_set(const struct c3_fw_config *in);
 int c3_fw_revoke(const char *app);   /* close the app's ports and forget the user's yes */
 
+/* ---- Wi-Fi, as System Settings shows and changes it (docs/wifi.md; that app only) ---- */
+enum { C3_WIFI_NONE, C3_WIFI_STARTING, C3_WIFI_FAILED, C3_WIFI_IDLE, C3_WIFI_JOINING, C3_WIFI_CONNECTED, C3_WIFI_OFF };
+/* why the last join did not succeed: as enum wifi_error (include/wifi.h) */
+enum { C3_WIFI_OK, C3_WIFI_NOT_FOUND, C3_WIFI_UNSUPPORTED, C3_WIFI_PASSWORD, C3_WIFI_TIMEOUT, C3_WIFI_REFUSED,
+       C3_WIFI_DRIVER };
+#define C3_WIFI_NETWORKS    32
+struct c3_wifi_status {
+    uint8_t  state;                 /* C3_WIFI_NONE: no adapter; C3_WIFI_OFF: the setting wifi.on is 0 */
+    uint8_t  error;                 /* of the last join that failed, C3_WIFI_OK after one that worked */
+    uint8_t  scanning;
+    uint8_t  ssid_len;
+    uint8_t  ssid[32];              /* the network joined, being joined, or that failed */
+    int8_t   rssi;                  /* dBm, of the network joined */
+    uint8_t  pad[3];
+};
+struct c3_wifi_network {
+    uint8_t  ssid[32];
+    uint8_t  ssid_len;              /* 0: a hidden network */
+    int8_t   rssi;                  /* dBm */
+    uint8_t  channel;
+    uint8_t  security;              /* 0 open, 1 WPA2 (personal), 2 one this system cannot join, 3 WPA3 (not yet) */
+    uint8_t  known;                 /* its password is remembered */
+    uint8_t  connected;
+    uint8_t  pad[2];
+};
+struct c3_wifi_join {
+    uint8_t  ssid[32];
+    uint8_t  ssid_len;
+    uint8_t  pad[3];
+    char     password[64];          /* NUL-terminated; "": the remembered one, or an open network */
+};
+int c3_wifi_status(struct c3_wifi_status *out);
+int c3_wifi_scan(void);
+int c3_wifi_list(struct c3_wifi_network *out, int max);    /* strongest first: the number filled */
+/* Join: the result shows in c3_wifi_status(). A network joined is remembered and joined again by itself. */
+int c3_wifi_join(const struct c3_wifi_join *in);
+int c3_wifi_leave(void);                                     /* and join nothing by itself until the next join */
+int c3_wifi_forget(const uint8_t *ssid, int len);            /* leave it if joined; -2 (ENOENT): not remembered */
+
 int c3_listen(int fd, int backlog);
 int c3_accept(int fd, uint32_t *ip, uint16_t *port);       /* waits; the new descriptor (ip/port may be NULL) */
 int c3_send(int fd, const void *data, size_t n);           /* bytes taken, may be fewer than n */

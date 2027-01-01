@@ -1,6 +1,7 @@
 //! What a record type of the file system (`VT_*`, include/vfs.h) means to the toolkit. Pure, so that it is tested
 //! on the host (tools/test_filekind.rs).
 
+pub const VT_FILE: u8 = 1;
 const VT_DIR: u8 = 2;
 const VT_DEV: u8 = 3;
 /// A symbolic link, reported as itself.

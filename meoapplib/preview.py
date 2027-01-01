@@ -15,7 +15,8 @@ from .errors import EXIT_ENVIRONMENT, EXIT_USAGE, MeoError
 from .project import read_manifest
 
 MAC_TARGET = "aarch64-apple-darwin"
-OS_SOURCES = ["gui/gfx.c", "gui/gfx_fontdata.c", "gui/icons12.c"]      # the real drawing: same pixels
+OS_SOURCES = ["gui/gfx.c", "gui/gfx_fontdata.c", "gui/icons12.c",       # the real drawing: same pixels
+              "lib/appicon.c"]
 INCLUDES = ["user/include", "include", "preview"]
 
 

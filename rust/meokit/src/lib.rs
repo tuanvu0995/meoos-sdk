@@ -8,10 +8,18 @@ extern crate alloc;
 
 pub mod alarm;
 pub mod appicon;
+pub mod applist;
+pub mod bt;               // Bluetooth, for System Settings
+pub mod camera;
+pub mod capture;
 pub mod chooser;
 pub mod chooserproto;
 pub mod cmdline;
+pub mod disks;            // needs user processes
+pub mod dragmodel;
+mod editlink;                // an Edit menu command on its way to a text field
 pub mod editor;
+pub mod highlight;
 mod entryname;             // which names fs::Folder takes
 pub mod focus;
 pub mod filekind;         // what a record type of the file system means
@@ -19,26 +27,35 @@ pub mod firewall;
 pub mod fs;
 pub mod gfx;
 pub mod grid_layout;
-pub mod handoff;          // hand data or a file to another app
+pub mod handoff;          // hand data or a file to another app (needs user processes)
 pub mod intake;
+pub mod keyapp;
 pub mod layoutmodel;
+pub mod media;
 pub mod menumodel;
 pub mod notify;
+pub mod owner;            // a window under a question, and the queue of launches
+pub mod pdfproto;
 pub mod partname;
 pub mod pathparts;
+pub mod qr;               // a short text as a QR code
 pub mod poll;
 pub mod net;
+pub mod wifi;
 pub mod process;
 pub mod random;
 pub mod repaint;
 pub mod sandbox;
 pub mod scrollmodel;
 pub mod settings;
+pub mod share;            // folders shared on the local network (needs user processes)
 pub mod size;
 pub mod ssh;
 pub mod sys;
-pub mod theme_tokens;
+pub mod sync;             // needs user processes
+pub mod thread;           // needs user processes
 pub mod titletabs;        // tabs in the title bar; `Ui::title_tabs` shows them
+pub mod theme_tokens;
 pub mod textmodel;
 pub mod theme;
 pub mod tz;

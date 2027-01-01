@@ -25,12 +25,14 @@ extern "C" {
     fn win_take_open(out: *mut u8, max: c_int) -> c_int;
     fn win_app_exists(name: *const c_char) -> c_int;
     fn win_launch(line: *const c_char) -> c_int;
+    fn win_show_in_files(fd: c_int) -> c_int;
     fn svc_switch(name: *const c_char, on: c_int) -> c_int;
     fn win_clip_set(text: *const u8, bytes: c_int) -> c_int;
     fn win_clip_set_secret(text: *const u8, bytes: c_int, ttl_ms: u32) -> c_int;
     fn win_clip_clear_own() -> c_int;
     fn win_clip_get(out: *mut u8, max: c_int) -> c_int;
     fn win_clip_size() -> c_int;
+    fn win_clip_has() -> c_int;
     fn utf8_width(cp: u32) -> c_int;
     fn session_state() -> c_int;
     fn session_lock() -> c_int;
@@ -153,6 +155,15 @@ pub fn launch(cmdline: &str) -> bool {
     unsafe { win_launch(v.as_ptr() as *const c_char) >= 0 }
 }
 
+/// Open Files at an open folder, or at the folder of an open file with the file selected, as "Show in folder" of a
+/// download. For any app, with no permission of its own: open the file or folder with `fs::File::open` and pass it.
+/// The system refuses (false) unless this app may read its path now without a question, a window of this app has
+/// the focus, the person clicked or pressed a key in it within the last second (one call for each), the screen is
+/// unlocked and no question of the system is up. It does not say which of these it was.
+pub fn show_in_files(file: &crate::fs::File) -> bool {
+    unsafe { win_show_in_files(file.raw()) == 0 }
+}
+
 /// Is there a program of this name that `launch` would find: a system app or an installed one? For system apps
 /// only: the system refuses others, and the answer is then false.
 pub fn app_exists(name: &str) -> bool {
@@ -198,7 +209,9 @@ pub fn clipboard_clear_own() -> bool {
     unsafe { win_clip_clear_own() == 1 }
 }
 
-/// The text on the system clipboard, or `None` if there is none or this app's window is not focused.
+/// The text on the system clipboard, or `None` if there is none, this app's window is not focused or the app
+/// may not read it. Just after the user pasted (Ctrl+V, Shift+Insert, the history, the menu bar's "Paste") it may, once,
+/// without the `clipboard` permission; any other time it needs the permission.
 pub fn clipboard_text() -> Option<String> {
     let size = unsafe { win_clip_size() };
     if size <= 0 {
@@ -208,6 +221,11 @@ pub fn clipboard_text() -> Option<String> {
     let n = unsafe { win_clip_get(buf.as_mut_ptr(), size) };
     buf.truncate(n.max(0) as usize);
     String::from_utf8(buf).ok().filter(|s| !s.is_empty())
+}
+
+/// Is there text to paste? Without reading it, so it asks for no permission.
+pub(crate) fn clipboard_has_text() -> bool {
+    unsafe { win_clip_has() > 0 }
 }
 
 /// Like `clipboard_text`, with an empty string for "nothing".
@@ -220,7 +238,7 @@ pub use crate::cmdline::{quote_arg, LineError};
 /// The arguments of the oldest launch that was handed to this running app (`WIN_EV_OPEN`), if one waits, and
 /// the caller's directory if the first argument is a relative path (else empty).
 pub(crate) fn take_open() -> Option<(Vec<String>, String)> {
-    let mut buf = [0u8; OPEN_MAX];
+    let mut buf = alloc::vec![0u8; OPEN_MAX];
     let n = unsafe { win_take_open(buf.as_mut_ptr(), buf.len() as c_int) };
     let mut parts = buf.split(|&c| c == 0);
     let (line, dir) = (parts.next()?, parts.next()?);
@@ -235,7 +253,7 @@ pub(crate) fn take_open() -> Option<(Vec<String>, String)> {
 }
 
 /// The size of the display server's buffer for one handed-over argument (gui/instances.h, `INST_ARG_MAX`).
-const OPEN_MAX: usize = 288;
+const OPEN_MAX: usize = 2112;
 
 /// Start `program` with exactly these arguments, whatever characters they hold: the way to open a
 /// file whose name comes from outside. `Err(Some(_))`: no safe command line exists for them (too long
@@ -463,7 +481,8 @@ pub mod win {
         /// One of the `EV_*` constants.
         pub kind: u8,
         pub button: u8,
-        /// `MOD_*` bits.
+        /// `MOD_*` bits: on a key or character, and on a mouse press, move, release and wheel step what is held
+        /// at that moment.
         pub mods: u8,
         pub down: u8,
         pub x: i32,
@@ -471,6 +490,9 @@ pub mod win {
         /// A `WK_*` key, or with Ctrl or Alt the key's unshifted ASCII character.
         pub key: u32,
         pub ch: u32,
+        pub spare: u32,
+        /// When the input that caused it arrived, in microseconds of the monotonic clock (`micros`).
+        pub time_us: u64,
     }
 
     // ui.rs declares win_wait too, with its own name for the same event struct
@@ -495,6 +517,8 @@ pub mod win {
     pub const MOD_SHIFT: u8 = 1;
     pub const MOD_CTRL: u8 = 2;
     pub const MOD_ALT: u8 = 4;
+    /// The Leader key (the logo key, or Alt if the user chose it). With a printable key `MOD_CTRL` is set too.
+    pub const MOD_LEADER: u8 = 8;
     pub const WK_BACKSPACE: u32 = 0x100;
     pub const WK_TAB: u32 = 0x101;
     pub const WK_ENTER: u32 = 0x102;
@@ -509,6 +533,8 @@ pub mod win {
     pub const WK_PGUP: u32 = 0x10B;
     pub const WK_PGDN: u32 = 0x10C;
     pub const WK_INSERT: u32 = 0x10D;
+    /// Sent by the system, not by a key: paste the clipboard here.
+    pub const WK_PASTE: u32 = 0x130;
 
     /// Timeout for `Window::wait` that never ends: sleep until an event arrives.
     pub const WAIT_FOREVER: u32 = u32::MAX;
@@ -597,14 +623,19 @@ fn fixed_text(b: &[u8]) -> String {
 }
 
 pub(crate) fn window_list() -> Option<Vec<crate::windows::Window>> {
-    const MAX: usize = 32; // WIN_LIST_MAX
     let empty = RawWindow { id: 0, active: 0, minimized: 0, reserved: [0; 2], x: 0, y: 0, w: 0, h: 0, app_id: [0; 32], app_name: [0; 32] };
-    let mut raw = alloc::vec![empty; MAX];
-    let n = unsafe { win_list(raw.as_mut_ptr(), MAX as c_int) };
+    // with room for none it says how many there are; a few spare, for those opened meanwhile
+    let total = unsafe { win_list(core::ptr::null_mut(), 0) };
+    if total < 0 {
+        return None;
+    }
+    let max = total as usize + 8;
+    let mut raw = alloc::vec![empty; max];
+    let n = unsafe { win_list(raw.as_mut_ptr(), max as c_int) };
     if n < 0 {
         return None;
     }
-    Some(raw[..(n as usize).min(MAX)].iter().map(|r| crate::windows::Window {
+    Some(raw[..(n as usize).min(max)].iter().map(|r| crate::windows::Window {
         id: r.id,
         active: r.active != 0,
         minimized: r.minimized != 0,
@@ -618,11 +649,12 @@ pub(crate) fn window_list() -> Option<Vec<crate::windows::Window>> {
 }
 
 pub(crate) fn window_icon(id: i32) -> Option<Vec<u8>> {
-    let mut icon = alloc::vec![0u8; 2696]; // APPICON_BYTES
+    let mut icon = alloc::vec![0u8; crate::appicon::BYTES];
     let n = unsafe { win_list_icon(id, icon.as_mut_ptr(), icon.len() as c_int) };
-    if n != icon.len() as c_int {
+    if n <= 0 || n as usize > icon.len() {
         return None;
     }
+    icon.truncate(n as usize); // as long as the icon's format
     Some(icon)
 }
 

@@ -104,6 +104,7 @@ fn draw(ui: &mut Ui, q: &mut Question, answer: &mut Option<usize>, deaf: bool) {
     ui.edge_to_edge();
     if deaf {
         (ui.pressed, ui.released, ui.double, ui.right_pressed, ui.ch, ui.key) = (false, false, false, false, None, None);
+        ui.middle_click = None;
         ui.active = 0;
     }
     ui.modal_begin(q.key);

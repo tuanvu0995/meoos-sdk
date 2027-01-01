@@ -55,7 +55,7 @@ struct repo_package {
     struct { char id[32]; uint16_t abi; } needs[REPO_NEEDS_MAX];
     char     title[REPO_NAME_MAX];          /* "" if the list gives none */
 };
-/* rust/pkgrepo/src/reader.rs mirrors both: a field added here is added there */
+/* rust/pkgcore/src/reader.rs mirrors both: a field added here is added there */
 _Static_assert(sizeof(struct repo_list) == 304 && sizeof(struct repo_package) == 332, "layout of the Rust mirror");
 
 enum {

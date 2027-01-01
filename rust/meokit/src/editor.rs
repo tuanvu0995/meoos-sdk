@@ -2,11 +2,15 @@
 //! movement, the system clipboard, and `Editor`, the multi-line buffer behind `Ui::text_area`.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
 use crate::gfx::{char_width, Color, Font};
+use crate::highlight::{Cache, Language};
 use crate::sys;
 use crate::theme::RADIUS_NONE;
 pub use crate::textmodel::*;
+pub use crate::textmodel::multi::{self, LineCommand};
 
 /// The length of the last text the system clipboard refused, 0 when it was read or none was.
 static REFUSED: AtomicUsize = AtomicUsize::new(0);
@@ -104,8 +108,34 @@ pub struct Editor {
     pub bold_first: bool,
     /// SDK: hidden
     ///
+    /// Use the small face (a field of a form).
+    pub small: bool,
+    /// SDK: hidden
+    ///
+    /// The text can be read, selected and copied, and nothing changes it: for a file shown with replacements
+    /// for bytes it cannot hold.
+    pub read_only: bool,
+    /// SDK: hidden
+    ///
     /// Words to mark wherever they occur, without regard to case (what was searched for).
     pub mark: Option<String>,
+    /// SDK: hidden
+    ///
+    /// `mark` marks the word only as it is written.
+    pub mark_case: bool,
+    /// SDK: hidden
+    ///
+    /// `mark` marks whole words only.
+    pub mark_whole: bool,
+    /// SDK: hidden
+    ///
+    /// `mark` lies behind the text in the line color, as a code editor marks matches, instead of on yellow.
+    pub mark_quiet: bool,
+    /// SDK: hidden
+    ///
+    /// Whether the line of the caret is lit, whatever is selected or focused; `None` lights it while the
+    /// text has the focus and nothing is selected.
+    pub lit_line: Option<bool>,
     pub(crate) scroll_y: i32,
     pub(crate) scroll_x: i32,
     pub(crate) want_x: i32,
@@ -113,6 +143,20 @@ pub struct Editor {
     pub(crate) hist: History,
     /// A secret editor that draws asterisks (`set_masked`).
     masked: bool,
+    /// The carets besides `cursor`, in the order they were added.
+    pub(crate) extra: Vec<Cursor>,
+    pub(crate) columns: multi::Columns,
+    /// May the user make more than one caret, and use the commands and mouse moves that go with it?
+    multi: bool,
+    /// A command asked for more carets than a text takes.
+    full: bool,
+    /// The language the text is colored and indented by, and what is known of its lines.
+    pub(crate) syntax: Option<(Rc<Language>, Cache)>,
+    /// Draw the language's colors (indentation, brackets and comments work without).
+    pub colors: bool,
+    /// The rows of a wrapped text, the width they were made for and the length of the text then; kept up to
+    /// date by `follow_changes`.
+    wrapped: Option<(usize, usize, Rc<Vec<(usize, usize)>>)>,
 }
 
 impl Editor {
@@ -120,7 +164,7 @@ impl Editor {
     ///
     /// SDK: stable
     pub fn new() -> Editor {
-        Editor { text: String::new(), cursor: Cursor::at(0), dirty: false, line_numbers: true, wrap: false, paper: None, pad: None, bold_first: false, mark: None, radius: RADIUS_NONE, scroll_y: 0, scroll_x: 0, want_x: 0, reveal: false, hist: History::default(), masked: false }
+        Editor { text: String::new(), cursor: Cursor::at(0), dirty: false, line_numbers: true, wrap: false, paper: None, pad: None, bold_first: false, small: false, read_only: false, mark: None, mark_case: false, mark_whole: false, mark_quiet: false, lit_line: None, radius: RADIUS_NONE, scroll_y: 0, scroll_x: 0, want_x: 0, reveal: false, hist: History::default(), masked: false, extra: Vec::new(), multi: false, full: false, columns: multi::Columns::default(), syntax: None, colors: true, wrapped: None }
     }
     /// An editor that starts with this text.
     ///
@@ -136,10 +180,12 @@ impl Editor {
     pub fn set_text(&mut self, t: &str) {
         assign(&mut self.text, &self.hist, t); // a secret editor wipes the old text and keeps its buffer
         self.cursor = Cursor::at(0);
+        self.extra.clear();
         self.scroll_y = 0;
         self.scroll_x = 0;
         self.dirty = false;
         self.hist.clear();
+        self.forget_states();
     }
     /// `set_text` for a text the caller owns.
     /// The text itself is taken, not copied (but a secret editor keeps its own buffer).
@@ -151,10 +197,12 @@ impl Editor {
         }
         self.text = t;
         self.cursor = Cursor::at(0);
+        self.extra.clear();
         self.scroll_y = 0;
         self.scroll_x = 0;
         self.dirty = false;
         self.hist.clear();
+        self.forget_states();
     }
     /// Index the lines now; false when there is no memory for the index.
     pub fn index_lines(&mut self) -> bool {
@@ -202,17 +250,63 @@ impl Editor {
         }
         changed
     }
+    /// What an Edit menu can do here (`textmodel::edit_state`); `clipboard`: there is text to paste.
+    pub(crate) fn edit_state(&self, clipboard: bool) -> EditState {
+        let facts = EditFacts {
+            selection: self.has_selection() || self.extra.iter().any(|c| c.selection().is_some()),
+            empty: self.text.is_empty(),
+            read_only: self.read_only,
+            clipboard,
+        };
+        edit_state(facts, &self.hist, self.opts())
+    }
+    /// Carry out a command of an Edit menu, with every caret. True when undo or redo changed the text; cut
+    /// and paste set `dirty`.
+    pub(crate) fn edit(&mut self, command: EditCommand) -> bool {
+        match command {
+            EditCommand::Undo => return self.undo(),
+            EditCommand::Redo => return self.redo(),
+            EditCommand::Cut => self.cut(),
+            EditCommand::Copy => {
+                self.copy();
+            }
+            EditCommand::Paste => self.paste(),
+            EditCommand::SelectAll => self.select_all(),
+        }
+        false
+    }
     /// Copy the selection. False if there is none or the clipboard refused it (too large, or this app
     /// may not use the clipboard).
     pub fn copy(&self) -> bool {
+        if !self.extra.is_empty() {
+            return multi::copy_all(&self.text, &self.cursor, &self.extra, &mut SystemClipboard);
+        }
         copy_selection(&self.text, &self.cursor, &self.hist, self.opts(), &mut SystemClipboard)
     }
     /// Select the bytes `a..b` (both on character boundaries) and bring them into view.
     pub fn select(&mut self, a: usize, b: usize) {
         self.hist.seal();
+        self.extra.clear();
         self.cursor = Cursor { pos: b, anchor: Some(a) };
         self.cursor.clamp(&self.text);
         self.reveal = true;
+    }
+    /// Replace the bytes `a..b` (both on character boundaries) with `with`, as one step of undo. Without the
+    /// memory for it the text stays (`take_short_of_memory`); true when it changed.
+    pub fn replace_between(&mut self, a: usize, b: usize, with: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
+        self.select(a, b);
+        let before = self.cursor;
+        insert(&mut self.text, &mut self.cursor, &mut self.hist, with);
+        self.hist.seal();
+        let changed = self.cursor != before;
+        self.touched(changed)
+    }
+    /// The selected bytes, or the caret twice.
+    pub fn selection(&self) -> (usize, usize) {
+        self.cursor.selection().unwrap_or((self.cursor.pos, self.cursor.pos))
     }
     pub fn has_selection(&self) -> bool {
         self.cursor.selection().is_some()
@@ -227,25 +321,46 @@ impl Editor {
             }
         }
         self.hist.seal();
+        self.extra.clear();
         self.cursor = Cursor::at(pos);
         self.reveal = true;
     }
     pub fn cut(&mut self) {
+        if self.read_only {
+            return;
+        }
         let o = self.opts();
-        let c = cut(&mut self.text, &mut self.cursor, &mut self.hist, o, &mut SystemClipboard);
+        let c = match self.extra.is_empty() {
+            true => cut(&mut self.text, &mut self.cursor, &mut self.hist, o, &mut SystemClipboard),
+            false => multi::cut_all(&mut self.text, &mut self.cursor, &mut self.extra, &mut self.hist, &mut SystemClipboard),
+        };
         self.touched(c);
     }
     pub fn paste(&mut self) {
+        if self.read_only {
+            return;
+        }
         let o = self.opts();
-        let c = paste(&mut self.text, &mut self.cursor, &mut self.hist, o, &mut SystemClipboard);
+        let c = match self.extra.is_empty() {
+            true => paste(&mut self.text, &mut self.cursor, &mut self.hist, o, &mut SystemClipboard),
+            false => multi::paste_all(&mut self.text, &mut self.cursor, &mut self.extra, &mut self.hist, &mut SystemClipboard),
+        };
         self.touched(c);
     }
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let c = undo(&mut self.text, &mut self.cursor, &mut self.hist);
+        self.restore_carets(c);
         self.touched(c)
     }
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let c = redo(&mut self.text, &mut self.cursor, &mut self.hist);
+        self.restore_carets(c);
         self.touched(c)
     }
     pub fn can_undo(&self) -> bool {
@@ -255,7 +370,154 @@ impl Editor {
         self.hist.can_redo()
     }
     pub fn select_all(&mut self) {
+        self.extra.clear();
         select_all(&self.text, &mut self.cursor);
+    }
+}
+
+/// Several carets and the commands on whole lines. For an editor that asks for them (`allow_carets`); a secret
+/// takes none.
+impl Editor {
+    /// Let the user make several carets (Alt+click, Ctrl+D), drag text, and use the line commands.
+    pub fn allow_carets(&mut self) {
+        self.multi = true;
+    }
+    pub(crate) fn carets_allowed(&self) -> bool {
+        self.multi && !self.is_secret()
+    }
+    /// The number of carets.
+    pub fn caret_count(&self) -> usize {
+        self.extra.len() + 1
+    }
+    /// Has a command met the limit of carets (`multi::MAX_CARETS`) since the last call?
+    pub fn take_carets_full(&mut self) -> bool {
+        core::mem::take(&mut self.full)
+    }
+    /// Back to the primary caret. True when there were more.
+    pub fn single_caret(&mut self) -> bool {
+        let had = !self.extra.is_empty();
+        self.extra.clear();
+        had
+    }
+    /// After a step of undo or redo: the carets that the step remembers, or one.
+    pub(crate) fn restore_carets(&mut self, changed: bool) {
+        match self.hist.take_carets() {
+            Some(mut v) if !v.is_empty() => {
+                self.cursor = v.remove(0);
+                self.extra = v;
+            }
+            _ if changed => self.extra.clear(),
+            _ => {}
+        }
+    }
+    fn carets_changed(&mut self) {
+        self.columns.forget();
+        self.hist.seal();
+        self.reveal = true;
+    }
+    /// Select the word, then the next place with the same text too.
+    pub fn add_next_match(&mut self) {
+        if !self.carets_allowed() {
+            return;
+        }
+        if !multi::add_next_match(&self.text, &mut self.cursor, &mut self.extra) && self.caret_count() >= multi::MAX_CARETS {
+            self.full = true;
+        }
+        self.carets_changed();
+    }
+    pub fn select_all_matches(&mut self) {
+        if !self.carets_allowed() {
+            return;
+        }
+        self.full |= multi::select_all_matches(&self.text, &mut self.cursor, &mut self.extra).is_err();
+        self.carets_changed();
+    }
+    /// A caret on the line above the highest one, or below the lowest.
+    pub fn add_caret_vertical(&mut self, down: bool) {
+        if !self.carets_allowed() {
+            return;
+        }
+        if !multi::add_vertical(&self.text, &mut self.cursor, &mut self.extra, down) && self.caret_count() >= multi::MAX_CARETS {
+            self.full = true;
+        }
+        self.carets_changed();
+    }
+    /// Take back the caret added last.
+    pub fn undo_caret(&mut self) {
+        if multi::drop_last(&mut self.cursor, &mut self.extra) {
+            self.carets_changed();
+        }
+    }
+    /// Run a command on the lines of every caret. True when the text changed.
+    pub fn line_command(&mut self, command: LineCommand) -> bool {
+        if !self.carets_allowed() || self.read_only {
+            return false;
+        }
+        let c = multi::line_command(&mut self.text, &mut self.cursor, &mut self.extra, &mut self.hist, command);
+        self.hist.seal();
+        self.touched(c)
+    }
+}
+
+impl Editor {
+    /// The rows of the text in a view `cols` characters wide, kept until the text or the width changes: a large
+    /// text is not wrapped again for every frame.
+    pub(crate) fn wrapped_rows(&mut self, cols: usize) -> Rc<Vec<(usize, usize)>> {
+        self.follow_changes();
+        if let Some((width, len, rows)) = &self.wrapped {
+            // a secret's changes are not recorded: its small text is wrapped each time
+            if (*width, *len) == (cols, self.text.len()) && !self.hist.is_secret() {
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(layout_rows(&self.text, cols));
+        self.wrapped = Some((cols, self.text.len(), rows.clone()));
+        rows
+    }
+}
+
+/// The language of a text.
+impl Editor {
+    /// Color and indent by `language`; `None` for plain text. A secret takes none.
+    pub fn set_language(&mut self, language: Option<Rc<Language>>) {
+        let language = language.filter(|_| !self.is_secret());
+        self.hist.set_indent(language.as_deref().map(|l| {
+            Rc::new(Indent { unit: l.indent.clone(), after: l.indent_after.clone(), closers: l.brackets.iter().map(|b| b.1).collect() })
+        }));
+        self.syntax = language.map(|l| (l, Cache::default()));
+    }
+    pub fn language(&self) -> Option<&Language> {
+        self.syntax.as_ref().map(|s| &*s.0)
+    }
+    fn forget_states(&mut self) {
+        self.wrapped = None;
+        if let Some((_, cache)) = &mut self.syntax {
+            cache.reset();
+        }
+    }
+    /// Tell the wrapped rows and the states of the lines what has changed. Call with the line index up to date.
+    pub(crate) fn follow_changes(&mut self) {
+        let Some((from, to)) = self.hist.take_changed() else { return };
+        if let Some((width, len, rows)) = &mut self.wrapped {
+            rewrap(Rc::make_mut(rows), &self.text, *width, from, to, *len);
+            *len = self.text.len();
+        }
+        let lines = self.hist.lines();
+        if let (Some((_, cache)), true) = (&mut self.syntax, lines.describes(&self.text)) {
+            let len = self.text.len();
+            cache.edit(lines.line_of(from.min(len)), lines.line_of(to.min(len)), lines.count());
+        }
+    }
+    /// Comment out the lines of every caret, or take the comments off.
+    pub fn toggle_comment(&mut self) -> bool {
+        let Some(language) = self.syntax.as_ref().map(|s| s.0.clone()).filter(|_| !self.read_only) else { return false };
+        let signs = multi::Comment {
+            line: language.line_comments.first().map(|c| c.sign.as_str()),
+            block: language.block_comments.first().map(|b| (b.start.as_str(), b.end.as_str())),
+        };
+        let c = multi::toggle_comment(&mut self.text, &mut self.cursor, &mut self.extra, &mut self.hist, &signs);
+        self.hist.seal();
+        self.touched(c)
     }
 }
 

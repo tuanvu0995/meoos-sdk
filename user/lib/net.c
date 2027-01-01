@@ -3,11 +3,14 @@
 #include "c3os.h"
 #include "c3sys.h"
 #include "netapi.h"
+#include "fw_names.h"
 
 enum { SYS_socket = 198, SYS_bind = 200, SYS_listen = 201, SYS_accept = 202, SYS_connect = 203, SYS_sendto = 206,
        SYS_recvfrom = 207, SYS_setsockopt = 208, SYS_shutdown = 210, C3_net_info = 0x1070, C3_net_resolve = 0x1071,
        C3_fw_allow = 0x1072, C3_fw_close = 0x1073,
-       C3_fw_get = 0x1074, C3_fw_set = 0x1075, C3_fw_revoke = 0x1076 };
+       C3_fw_get = 0x1074, C3_fw_set = 0x1075, C3_fw_revoke = 0x1076, C3_wifi_status = 0x1150,
+       C3_wifi_scan = 0x1151, C3_wifi_list = 0x1152, C3_wifi_join = 0x1153, C3_wifi_leave = 0x1154,
+       C3_wifi_forget = 0x1155 };
 #define SC6(nr, a, b, c, d, e, f) c3_syscall(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 
 struct sockaddr_in { uint16_t family; uint16_t port; uint32_t addr; uint8_t zero[8]; };
@@ -25,6 +28,14 @@ int c3_inbound_close(uint16_t port, int proto) { return (int)SC3(C3_fw_close, po
 int c3_fw_get(struct c3_fw_view *out) { return (int)SC3(C3_fw_get, out, 0, 0); }
 int c3_fw_set(const struct c3_fw_config *in) { return (int)SC3(C3_fw_set, in, 0, 0); }
 int c3_fw_revoke(const char *app) { return (int)SC3(C3_fw_revoke, app, 0, 0); }
+const char *c3_fw_service_alias(const char *word) { return fw_service_alias(word); }
+
+int c3_wifi_status(struct c3_wifi_status *out) { return (int)SC3(C3_wifi_status, out, 0, 0); }
+int c3_wifi_scan(void) { return (int)SC3(C3_wifi_scan, 0, 0, 0); }
+int c3_wifi_list(struct c3_wifi_network *out, int max) { return (int)SC3(C3_wifi_list, out, max, 0); }
+int c3_wifi_join(const struct c3_wifi_join *in) { return (int)SC3(C3_wifi_join, in, 0, 0); }
+int c3_wifi_leave(void) { return (int)SC3(C3_wifi_leave, 0, 0, 0); }
+int c3_wifi_forget(const uint8_t *ssid, int len) { return (int)SC3(C3_wifi_forget, ssid, len, 0); }
 
 int c3_socket(int type) { return (int)SC3(SYS_socket, 2, type == C3_SOCK_DGRAM ? 2 : 1, 0); }
 

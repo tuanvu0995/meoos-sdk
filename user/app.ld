@@ -21,7 +21,11 @@ SECTIONS
   .eh_frame_hdr : { *(.eh_frame_hdr) } :rodata
   . = ALIGN(4096);
   .data : { *(.data .data.*) *(.got .got.*) } :data
+  /* The thread pointer holds the C library's own block (user/lib/thread.c): a __thread variable would lie over it */
+  .tdata : { *(.tdata .tdata.*) } :data
+  .tbss : { *(.tbss .tbss.*) } :data
   .bss : { *(.bss .bss.* COMMON) . = ALIGN(16); } :data
   _end = .;
+  ASSERT(SIZEOF(.tdata) + SIZEOF(.tbss) == 0, "thread-local variables are not supported in programs")
   /DISCARD/ : { *(.comment) *(.eh_frame) *(.ARM.exidx*) *(.note.GNU-stack) *(.note.gnu.*) }
 }

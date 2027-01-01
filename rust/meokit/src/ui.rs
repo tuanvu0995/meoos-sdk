@@ -24,23 +24,34 @@ use alloc::vec::Vec;
 
 use crate::intake::{Kind, Notice};
 use crate::editor::{self, Cursor, Editor, History, Opts, Outcome, SystemClipboard};
-use crate::gfx::{char_width, font_height, text_width, Color, Font, Surface, ICON10};
+use crate::gfx::{char_width, font_height, text_width, Color, Font, Surface, ICON10, ICON12};
 use crate::scrollmodel;
 use crate::textmodel;
+use crate::dragmodel;
 use crate::sys;
 
 mod buffer;
 mod dialog;
+mod form_window;
+mod disk_bar;
+pub use disk_bar::DISK_BAR_H;
 mod frame;
 mod layout;
 mod scroll;
 mod tools;
 mod area;
+mod dragdrop;
+mod dragsys;
+mod spaced;
+mod textmouse;
+mod edit_commands;
+mod syntax;
 mod title_tabs;
 pub use title_tabs::{run_with_title_tabs, Tab, TabArea, TabColors, TabLook, TabPicture, TabSound, TabsEvent, TitleTabs, MAX_TABS};
 pub use tools::Pointer;
 pub use crate::layoutmodel::Size;
 pub use area::{Area, Track};
+pub use dragdrop::{DragKind, DragOp, DragOver, DragWord, DropItem, DropKinds, Dropped, Lit};
 pub use scroll::ScrollView;
 
 // ---- window system types (win.h) ----
@@ -55,20 +66,28 @@ struct RawEvent {
     y: i32,
     key: u32,
     ch: u32,
+    spare: u32,
+    time_us: u64,
 }
 
 extern "C" {
-    fn win_create(title: *const u8, w: i32, h: i32) -> i32;
     fn win_set_over(id: i32, base: i32) -> i32;
     fn win_close(id: i32);
-    fn win_present(id: i32);
     fn win_set_no_capture(id: i32, on: bool) -> i32;
     fn win_present_rect(id: i32, x: i32, y: i32, w: i32, h: i32);
     fn win_wait(id: i32, ev: *mut RawEvent, timeout_ms: u32) -> i32;
+    fn win_request_frame(id: i32, x: i32, y: i32, w: i32, h: i32) -> i32;
+    fn win_buffer_add(id: i32, back: *mut Surface) -> i32;
+    fn win_back(id: i32, back: *mut Surface) -> i32;
+    fn win_flip(id: i32, generation: i32, x: i32, y: i32, w: i32, h: i32) -> i32;
+    fn win_buffer_drop(id: i32) -> i32;
     fn win_set_title(id: i32, title: *const u8);
     fn win_set_menus(id: i32, spec: *const u8);
-    fn win_is_fullscreen(id: i32) -> bool;
     fn win_set_resizable(id: i32);
+    fn win_set_fullscreen(id: i32, on: i32) -> i32;
+    fn win_is_fullscreen(id: i32) -> bool;
+    fn win_hide_pointer(id: i32) -> i32;
+    fn win_set_pointer_lock(id: i32, on: i32) -> i32;
     fn win_set_min_size(id: i32, w: i32, h: i32);
     fn win_hold_close(id: i32, text: *const u8) -> i32;
     fn win_pointer_info(id: i32) -> i32;
@@ -76,6 +95,8 @@ extern "C" {
     fn win_screen_size(w: *mut i32, h: *mut i32);
 }
 
+/// How often a question that gives way looks at the window under it, in milliseconds.
+const OWNER_LOOK_MS: u32 = 200;
 const EV_CHAR: u8 = 1;
 const EV_KEY: u8 = 2;
 const EV_MOVE: u8 = 3;
@@ -86,12 +107,15 @@ const EV_CLOSE: u8 = 7;
 const EV_FOCUS: u8 = 8;
 const EV_MENU: u8 = 9;
 const EV_RESIZE: u8 = 10;
+/// `WIN_EV_SCALE` (include/win_scale.h): another interface size; handled as a new size.
+const EV_SCALE: u8 = 23;
 const EV_MOUSE_LEAVE: u8 = 13;
 // 11 to 13 (moved, session, mouse leave) are not this event
 const EV_OPEN: u8 = 14;
-use crate::win::EV_HANDOFF;
+use crate::win::{EV_FILE_PICKED, EV_HANDOFF, EV_KEYAPP, EV_POINTER_LOCK, EV_RAW_MOTION};
 const SECRETS: usize = 16; // password texts a window remembers
 const EV_WINDOWS: u8 = 17; // only an app that called windows::list is sent it
+const EV_FRAME: u8 = 22; // the answer to a frame request (`Ui::confirm_frames`)
 const EV_THEME: u8 = 16; // the colors come from the settings, not from the event (theme::refresh)
 
 /// `WIN_HOLD_MAX`: bytes of a hold text, with its terminating 0.
@@ -124,7 +148,8 @@ pub enum MenuChoice {
     Picture(usize),
 }
 use crate::menumodel::{self, RowStep, PICTURE_CELL};
-pub use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+pub use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_LEADER, MOD_SHIFT};
+pub use crate::textmodel::{EditCommand, EditState};
 
 /// Colors, the spacing scale and control sizes live in one file: `theme.rs`.
 pub use crate::theme;
@@ -134,6 +159,7 @@ mod icon_grid;
 mod jobs;
 mod picker;
 mod properties;
+mod question;
 pub use jobs::{job_row_height, Last, FOOTER_H};
 pub use icon_grid::{GridItem, GridOptions, GridResponse};
 pub use picker::{PickEvent, PickRow, PickTexts, PICKER_H, PICKER_W};
@@ -177,6 +203,15 @@ pub enum Icon {
     Up,
     // A secret: a yellow row tile with the key.
     Key,
+    /// Kinds of files and the usual folders, drawn as their picture (`art_name`).
+    Video,
+    Code,
+    Pdf,
+    DocumentsFolder,
+    DownloadsFolder,
+    PicturesFolder,
+    MusicFolder,
+    VideosFolder,
     // Line glyphs (10 px, in the text color) for icon buttons.
     Back,
     Forward,
@@ -196,7 +231,7 @@ pub enum Icon {
     Bin,
     // The button that makes a new folder.
     NewFolder,
-    /// With `Up`, the two buttons that move a row in a list.
+    /// With `Up`, the two buttons that move a row in a list; also the arrow to the next match.
     Down,
 }
 
@@ -506,12 +541,39 @@ pub struct Ui {
     // input of the current frame
     pub mouse: (i32, i32),
     pub mouse_down: bool,
+    /// Where the primary button went down, and whether the pointer has left that place since: a hand that
+    /// moves a little in a click selects no text.
+    press_at: (i32, i32),
+    dragged: bool,
     pressed: bool,
     released: bool,
     double: bool,
     right_pressed: bool,
     /// Modifier keys held at the last mouse press (MOD_SHIFT, MOD_CTRL ...).
     press_mods: u8,
+    /// The modifiers at the last release of the primary button and at the last wheel step.
+    release_mods: u8,
+    scroll_mods: u8,
+    /// This press is the third of a triple click, and when and where the double click before it was.
+    triple: bool,
+    double_at: Option<(i32, i32, u32)>,
+    /// The drag under way in a text area that allows several carets.
+    text_drag: Option<textmouse::TextDrag>,
+    /// Where the middle button went down, and in the frame of its release where that press was.
+    middle_down: Option<(i32, i32)>,
+    middle_click: Option<(i32, i32)>,
+    /// The rows of the last sidebar and of the last table or icon grid that a middle click fell on.
+    side_middle: Option<usize>,
+    row_middle: Option<usize>,
+    /// The last sidebar drawn has the keyboard.
+    side_focused: bool,
+    /// The sidebar row a right click fell on in this frame.
+    side_menu: Option<usize>,
+    /// The marks of the next sidebar (`sidebar_marks`), and the row whose mark was clicked.
+    side_marks: Vec<RowMark>,
+    side_marked: Option<usize>,
+    /// Drag and drop between windows (`ui/dragdrop.rs`).
+    dnd: dragdrop::Dnd,
     ch: Option<u32>,
     key: Option<Key>,
     /// Further characters typed in the same frame (fast typing into a text field).
@@ -526,12 +588,16 @@ pub struct Ui {
     /// 0 nothing, 1 text, 2 a password.
     text_mode: u8,
     text_mode_sent: u8,
+    /// The pointer's shape this frame asks for, and the one the display server has.
+    shape: crate::win::Pointer,
+    shape_sent: crate::win::Pointer,
     /// When the event being applied was taken from the window's queue.
     ev_time: u32,
     /// The widget `click_area` last looked at has the keyboard focus (see `ring`).
     ring: bool,
     /// The next text field is drawn in its error state.
     field_error: bool,
+    field_end_inset: i32,
     /// `form_error`: the line beside the buttons of the form dialog being drawn.
     form_note: Option<String>,
     /// The open dropdown list, and the choice made in it for its dropdown to pick up.
@@ -542,13 +608,20 @@ pub struct Ui {
     /// The open context menu of a text widget, and the item chosen in it for its widget to carry out.
     text_menu: Option<TextMenu>,
     text_menu_pick: Option<(u32, usize)>,
+    /// The Edit commands of the menu bar (`ui/edit_commands.rs`).
+    edit: edit_commands::EditLink,
     scroll: i32,
     close_req: bool,
     /// The argument this frame brought from a second launch of the app, and the caller's directory.
-    open_req: Option<(Vec<String>, String)>,
-    /// Something was handed to the app and it has not asked yet (`handoff_requested`).
-    handoff_req: Notice,
+    open_req: crate::owner::OpenQueue<(Vec<String>, String)>,
     windows_changed: bool,
+    handoff_req: Notice,
+    /// The answer of the system's Open dialog, until the chooser that asked reads it (sandboxed apps).
+    picked: Option<(u32, bool)>,
+    keyapp: Option<(u32, u8)>,
+    /// The pointer is locked to the window, and how far the mouse moved in this frame while it is.
+    locked: bool,
+    raw: (i32, i32),
     /// Something secret is in this frame (`no_capture`), and what the display server was last asked.
     secret_shown: bool,
     capture_off: bool,
@@ -566,7 +639,7 @@ pub struct Ui {
     // widget bookkeeping
     active: u32,
     focus: u32,
-    next_id: u32,
+    pub(crate) next_id: u32,
     consumed: bool,
     states: Vec<(u32, WState)>,
     autofocus: bool,
@@ -577,6 +650,11 @@ pub struct Ui {
     menu: MenuState,
     /// Rows of the next table that are drawn faded (`dim_rows`).
     dimmed: Vec<bool>,
+    /// The notes after the names of the next table (`row_notes`).
+    notes: Vec<String>,
+    /// How far the last list or grid drawn was scrolled, and where the next one is to be.
+    list_scroll: i32,
+    scroll_to: Option<i32>,
     /// The next list or grid drawn scrolls its cursor into view (`reveal_selection`).
     reveal: bool,
     /// The rubber band of a grid, and the grid item whose name field is open.
@@ -595,6 +673,9 @@ pub struct Ui {
     sheet_deaf_until: Option<u32>,
     /// The question this frame asked for a window of its own, and what came back from the open one.
     asked: Option<dialog::Question>,
+    /// The open form window, and whether this frame asked for it (ui/form_window.rs).
+    form: Option<Box<form_window::FormWindow>>,
+    form_asked: bool,
     answer: Option<(u32, usize, Option<String>)>,
     /// What stands in the field of the open prompt.
     typed: Option<(u32, String)>,
@@ -621,6 +702,9 @@ pub struct Ui {
     menu_spec: String,
     menu_entries: Vec<menumodel::Entry>,
     menu_click: Option<String>,
+    /// Events that arrived while a question was open over this window: the next frame gets them, because what is
+    /// applied during a frame is forgotten at its end.
+    later: Vec<RawEvent>,
     // control
     quit: bool,
     intercept: bool,
@@ -634,6 +718,13 @@ pub struct Ui {
     /// The command hash of the frame on screen.
     shown: u64,
     published: u32,
+    /// `confirm_frames` was called: ask when a published frame is on the screen.
+    confirm: bool,
+    /// The serial of the request that is not answered yet, 0 for none, and when it was made.
+    awaited: u32,
+    asked_at: u32,
+    /// The window's second buffer in place of `back` (`double_buffer`; ui/frame.rs).
+    second: frame::Second,
     /// The pixels on screen are not those of the last frame (none yet, a resize): draw and present all.
     redraw: bool,
     /// The setting `ui.full_redraw`, for debugging: draw and present all on every wake.
@@ -642,7 +733,7 @@ pub struct Ui {
     shown_list: Option<Vec<crate::repaint::Command>>,
     /// The area being redrawn, while a frame of such an app is drawn.
     limit: Option<crate::repaint::Damage>,
-    caret: Option<frame::Caret>,
+    carets: Vec<frame::Caret>,
     /// This frame asked to sleep until the next event (`sleep_until_input`).
     sleep: bool,
     pub now: u32,
@@ -687,8 +778,10 @@ impl Ui {
         self.pad_b = PAD_Y;
         self.flat = false;
         self.modal_now = false;
+        self.form_asked = false;
         self.held = None;
         self.sleep = false;
+        self.open_req.begin_frame();
         if self.modal_prev {
             // a dialog is open: the widgets under it see no input this frame
             self.held = Some(Held { mouse: self.mouse, pressed: self.pressed, released: self.released, double: self.double, right_pressed: self.right_pressed, ch: self.ch, key: self.key, scroll: self.scroll });
@@ -697,18 +790,21 @@ impl Ui {
             self.released = false;
             self.double = false;
             self.right_pressed = false;
+            self.middle_click = None;
             self.ch = None;
             self.key = None;
             self.scroll = 0;
         }
         self.text_mode = 0;
+        self.shape = Default::default();
         self.ring = false;
         self.frame_in = None;
         self.animate = false;
+        self.dnd.begin_frame();
         self.focus_rect = None;
         self.surf.set_draw(self.drawing);
         if self.drawing {
-            self.caret = None; // the widget that has it draws it again
+            self.carets.clear(); // the widget that has them draws them again
         }
         // focus traversal sees the real key even while a dialog withholds it from the widgets under it
         let key = self.held.as_ref().map_or(self.key, |h| h.key);
@@ -721,16 +817,24 @@ impl Ui {
     /// The window was resized (maximized or restored): take the new surface and make a new back buffer.
     /// Layout is computed from `w` and `h` every frame, so the app simply redraws at the new size.
     fn resize(&mut self) {
+        // first, so that the mappings of the old size go: nothing draws into them from here on
+        if self.second.wanted {
+            unsafe { win_buffer_drop(self.win) };
+        }
         if let Some(f) = Surface::of_window(self.win) {
             if f.w > 0 && f.h > 0 {
                 self.front = f;
                 self.back.release(); // the next drawn frame maps one of the new size
-                self.edge = frame_edge(f.w, self.screen_w);
-                self.surf = Surface::detached(f.w - 2 * self.edge, f.h - self.edge);
+                self.second.forget(); // the resize ended the window's second buffer
+                self.second.refused = false; // and a new size is another chance for it
+                let mut screen_h = 0;           // the logical screen changes with the interface size
+                unsafe { win_screen_size(&mut self.screen_w, &mut screen_h) };
+                self.edge = frame_edge(f.w, f.h, self.screen_w, screen_h);
+                self.surf = Surface::detached(f.w - 2 * self.edge, f.h - self.edge, f.percent());
                 self.w = self.surf.w;
                 self.h = self.surf.h;
                 self.redraw = true;
-                self.caret = None;
+                self.carets.clear();
             }
         }
     }
@@ -756,6 +860,7 @@ impl Ui {
             self.released = false;
             self.double = false;
             self.right_pressed = false;
+            self.middle_click = None;
             self.ch = None;
             self.key = None;
             self.active = 0;
@@ -790,18 +895,23 @@ impl Ui {
             self.swallow_up = self.mouse_down; // closed by a press: its release belongs to nobody
         }
         self.modal_prev = self.modal_now;
+        self.edit_frame_end();
         self.modal_key_prev = self.modal_key_now;
         self.modal_key_now = 0;
         self.pressed = false;
         self.released = false;
         self.double = false;
         self.right_pressed = false;
+        self.middle_click = None;
         self.ch = None;
         self.more_chars.clear();
         self.key = None;
         self.scroll = 0;
+        self.raw = (0, 0);
         self.close_req = false;
-        self.open_req = None;
+        if self.open_req.end_frame() {
+            self.animate = true;
+        }
         self.close_reason = CloseReason::Close;
         self.windows_changed = false;
         self.menu_click = None;
@@ -811,35 +921,46 @@ impl Ui {
             self.text_mode_sent = self.text_mode;
             unsafe { win_text_input(self.win, self.text_mode as i32) }
         }
+        if self.dnd.end_frame(self.win) {
+            self.animate = true;
+        }
+        if self.shape != self.shape_sent {
+            self.shape_sent = self.shape;
+            crate::win::set_pointer(self.win, self.shape);
+        }
         if self.drawing {
-            self.publish();
-            // A whole frame without a secret is in the window now: take the mark back. It holds until the next
+            let published = self.publish();
+            // A whole frame without a secret is in the window now: take the mark back. A frame that did not get there
+            // (a swap refused during a resize) leaves the mark, and the next one tries again. It holds until the next
             // present, so present one pixel again, lest a window that rests keeps it.
-            if self.capture_off && !self.secret_shown && !self.secrets_full {
+            if published && self.capture_off && !self.secret_shown && !self.secrets_full {
                 self.capture_off = false;
                 unsafe {
                     win_set_no_capture(self.win, false);
-                    win_present_rect(self.win, 0, 0, 1, 1);
+                    // not with a second buffer, where a present swaps: the next frame lifts it then
+                    if self.second.is_off() {
+                        win_present_rect(self.win, 0, 0, 1, 1);
+                    }
                 }
             }
         }
         self.secret_shown = false;
     }
 
-    /// The size of the back buffer, which is the window's: the content and the strip around it.
+    /// The size of the back buffer in real pixels, which is the window's: the content and the strip around it.
     fn window_size(&self) -> (i32, i32) {
-        (self.surf.w + 2 * self.edge, self.surf.h + self.edge)
+        self.front.real_size()
     }
 
     /// The strip under the frame line repeats the pixels next to it, so that nothing else shows where the
     /// line leaves it visible (the rounded bottom corners).
     fn fill_edge(&mut self) {
         let (w, h) = self.window_size();
-        let (w, h, edge) = (w as usize, h as usize, self.edge as usize);
+        let (w, h, edge) = (w as usize, h as usize, self.front.to_real(self.edge) as usize);
         if edge == 0 {
             return;
         }
-        let back = self.back.pixels();
+        let back = self.second.pixels().unwrap_or_else(|| self.back.pixels());
         for row in back.chunks_exact_mut(w).take(h - edge) {
             let (left, right) = (row[edge], row[w - edge - 1]);
             row[..edge].fill(left);
@@ -862,7 +983,17 @@ impl Ui {
                     self.last_input = sys::now_ms();
                 }
             }
-            EV_MOVE => self.mouse = (e.x - self.edge, e.y),
+            EV_MOVE => {
+                self.mouse = (e.x - self.edge, e.y);
+                self.dragged |= self.mouse_down && textmouse::is_drag(self.press_at, self.mouse);
+            }
+            dragdrop::EV_DRAG..=dragdrop::EV_DRAG_END => {
+                // a window under a drag gets no pointer events: no hover mark stays where the pointer was
+                if e.kind != dragdrop::EV_DRAG_END {
+                    self.mouse = (-1, -1);
+                }
+                self.dnd.apply(e, self.edge);
+            }
             EV_MOUSE_LEAVE => self.mouse = (-1, -1), // nothing is under the pointer: hover marks go
             EV_DOWN => {
                 self.mouse = (e.x - self.edge, e.y);
@@ -871,25 +1002,33 @@ impl Ui {
                 if e.button == 1 {
                     self.pressed = true;
                     self.mouse_down = true;
+                    self.press_at = self.mouse;
+                    self.dragged = false;
                     // the display server counts clicks (mouse.double_click_ms): key = 2 for a double click
                     self.clicks = if e.key >= 2 { 2 } else { 1 };
                     self.double = self.clicks == 2;
+                    self.note_click(self.double);
                     if !self.double {
                         self.word_selected = false;
                     }
-                } else {
+                } else if e.button == 2 {
                     self.right_pressed = true;
+                } else if e.button == 3 {
+                    self.middle_down = Some(self.mouse);
                 }
             }
             EV_UP => {
                 self.mouse = (e.x - self.edge, e.y);
                 if e.button == 1 {
+                    self.release_mods = e.mods;
                     self.released = !self.swallow_up;
                     self.swallow_up = false;
                     self.mouse_down = false;
+                } else if e.button == 3 {
+                    self.middle_click = self.middle_down.take();
                 }
             }
-            EV_SCROLL => self.scroll = e.y,
+            EV_SCROLL => (self.scroll, self.scroll_mods) = (e.y, e.mods),
             EV_CLOSE => {
                 self.close_reason = match e.key {
                     1 => CloseReason::SignOut,
@@ -913,9 +1052,22 @@ impl Ui {
                     self.text_menu = None;
                 }
             }
-            EV_RESIZE => self.resize(),
-            EV_OPEN => self.open_req = crate::sys::take_open(),
+            EV_RESIZE | EV_SCALE => self.resize(),
+            EV_FRAME => {
+                if e.key == self.awaited {
+                    self.awaited = 0;
+                }
+            }
             EV_HANDOFF => self.handoff_req.raise(),
+            EV_FILE_PICKED => self.picked = Some((e.key, e.button == 1)),
+            EV_KEYAPP => self.keyapp = Some((e.key, e.button)),
+            EV_RAW_MOTION => self.raw = (self.raw.0 + e.x, self.raw.1 + e.y),
+            EV_POINTER_LOCK => self.locked = e.down != 0,
+            EV_OPEN => {
+                if let Some(launch) = crate::sys::take_open() {
+                    self.open_req.push(launch);
+                }
+            }
             EV_WINDOWS => self.windows_changed = true, // not input
             EV_THEME => theme::refresh(), // the frame that follows draws with the new colors; not input
             EV_MENU => self.menu_click = self.menu_entries.get(e.key as usize).map(|m| m.path.clone()).filter(|p| !p.is_empty()),
@@ -930,11 +1082,6 @@ impl Ui {
     /// SDK: stable (window)
     pub fn menubar(&mut self, app: &str, menus: &[Menu]) {
         self.set_menus(app, menus);
-    }
-
-    /// Whether the window covers the screen now (the tab strip draws nothing then).
-    fn is_fullscreen(&self) -> bool {
-        unsafe { win_is_fullscreen(self.win) }
     }
 
     fn set_menus(&mut self, app: &str, menus: &[Menu]) {
@@ -974,6 +1121,19 @@ impl Ui {
         }
     }
 
+    /// The answer to the request with this number, once; an answer to an older one is not it.
+    pub(crate) fn keyapp_answered(&mut self, request: u32) -> Option<u8> {
+        let (_, result) = self.keyapp.filter(|p| p.0 == request)?;
+        self.keyapp = None;
+        Some(result)
+    }
+
+    pub(crate) fn file_picked(&mut self, request: u32) -> Option<bool> {
+        let (_, chosen) = self.picked.filter(|p| p.0 == request)?;
+        self.picked = None;
+        Some(chosen)
+    }
+
     /// This window's id.
     pub fn window_id(&self) -> i32 {
         self.win
@@ -983,47 +1143,9 @@ impl Ui {
     /// must press nothing just after it opened. Call it before the widgets.
     pub fn ignore_input(&mut self) {
         (self.pressed, self.released, self.double, self.right_pressed, self.ch, self.key) = (false, false, false, false, None, None);
+        self.middle_click = None;
         self.more_chars.clear();
         self.active = 0;
-    }
-
-    /// Open a second window over this one (a question) and run it until it closes. This window stays on the screen
-    /// as it was last drawn. It takes no input meanwhile: what was clicked or typed into it is dropped.
-    pub fn run_over(&mut self, title: &str, w: i32, h: i32, f: impl FnMut(&mut Ui)) {
-        run_window(title, w, h, Some(self.win), true, f);
-        self.drop_input();
-    }
-
-    /// `run_over` for a question that needs a place or flags of its own (`win::Opts`). The window keeps its
-    /// size: its third title bar button is grey.
-    pub fn run_over_with(&mut self, opts: &crate::win::Opts, f: impl FnMut(&mut Ui)) {
-        match crate::win::create(opts) {
-            Some(win) => {
-                unsafe { win_set_over(win, self.win) };
-                if let Some(window) = Window::open(win, true, false) {
-                    drive(window, f);
-                }
-            }
-            None => sys::print("cannot open a question window\n"),
-        }
-        self.drop_input();
-    }
-
-    /// Forget what was clicked or typed into this window while a question was open over it.
-    fn drop_input(&mut self) {
-        // a button that was down when the question opened was let go while it was up: that release is
-        // dropped here, so this window must not wait for it or swallow the next one in its place
-        self.mouse_down = false;
-        self.swallow_up = false;
-        self.active = 0;
-        let mut ev = RawEvent::default();
-        while unsafe { win_wait(self.win, &mut ev, 0) } == 1 {
-            if matches!(ev.kind, EV_CLOSE | EV_FOCUS | EV_RESIZE | EV_MOUSE_LEAVE | EV_THEME | EV_HANDOFF) {
-                self.apply(&ev);
-                // ask for a frame: the app has to take a handed-over item before it expires
-                self.animate |= ev.kind == EV_HANDOFF;
-            }
-        }
     }
 
     /// Give this window another size (`win::resize`); the frame after next has it.
@@ -1088,6 +1210,12 @@ impl Ui {
     /// SDK: stable (window)
     pub fn open_requested(&mut self) -> Option<String> {
         self.open_req.take().and_then(|r| r.0.into_iter().next())
+    }
+    /// `open_requested_path` for every argument: the files an app with tabs was started again with.
+    pub fn open_requested_paths(&mut self) -> Vec<String> {
+        let Some((args, dir)) = self.open_req.take() else { return Vec::new() };
+        let join = |a: String| if dir.is_empty() || a.starts_with('/') { a } else { crate::fs::join(&dir, &a) };
+        args.into_iter().filter(|a| !a.is_empty()).map(join).collect()
     }
     /// `open_requested` for an app whose launch has several arguments (`--alarm <key>`): all of them.
     pub fn open_requested_args(&mut self) -> Option<Vec<String>> {
@@ -1164,9 +1292,73 @@ impl Ui {
     pub fn frames_shown(&self) -> u32 {
         self.published
     }
+    /// From now on ask for every published frame when it reaches the screen (docs/frame-timing.md).
+    pub fn confirm_frames(&mut self) {
+        self.confirm = true;
+    }
+    /// Draw into a second buffer of the window and swap, so that the screen never shows a half drawn frame. It
+    /// takes the place of the toolkit's own back buffer, and implies `confirm_frames`. Call it again after a
+    /// pause (a film starts) to ask once more when there was no memory for the buffer.
+    pub fn double_buffer(&mut self) {
+        self.second.wanted = true;
+        self.second.refused = false;
+        self.confirm = true;
+    }
+    /// A published frame has not reached the screen yet. False without `confirm_frames`. The answer wakes the
+    /// closure; a window that nobody sees is answered too.
+    pub fn frame_unconfirmed(&self) -> bool {
+        // the display server answers within a second: an older request was lost with its event
+        self.awaited != 0 && self.now.wrapping_sub(self.asked_at) < 1500
+    }
     /// Whether the window is minimised: what is drawn now is not seen.
     pub fn minimized(&self) -> bool {
         crate::win::minimized(self.win)
+    }
+    /// Make the window cover the whole screen, or give it back its frame and size. The new size arrives like every
+    /// other. False when the system refuses: entering needs a real key press or click in this window within the
+    /// last second (`win_set_fullscreen` in win.h). The system also ends full screen by itself; ask
+    /// `is_fullscreen` rather than remember.
+    ///
+    /// SDK: stable (window)
+    pub fn set_fullscreen(&mut self, on: bool) -> bool {
+        unsafe { win_set_fullscreen(self.win, i32::from(on)) == 0 }
+    }
+    /// Whether the window covers the screen now.
+    ///
+    /// SDK: stable (window)
+    pub fn is_fullscreen(&self) -> bool {
+        unsafe { win_is_fullscreen(self.win) }
+    }
+    /// Hide the pointer until it moves next. Only a full screen window can.
+    ///
+    /// SDK: stable (window)
+    pub fn hide_pointer(&mut self) {
+        unsafe { win_hide_pointer(self.win) };
+    }
+    /// Lock the pointer to the window, for a game that turns its view with the mouse: the pointer is hidden and
+    /// stays, and `raw_motion` says how far the mouse moved. The same rule as `set_fullscreen`: false unless a
+    /// real key press or click reached the window within the last second. The system ends it by itself (focus
+    /// loss, Esc, the Super key, a prompt, the lock screen); ask `pointer_locked` rather than remember.
+    ///
+    /// SDK: stable (window)
+    pub fn pointer_lock(&mut self, on: bool) -> bool {
+        let ok = unsafe { win_set_pointer_lock(self.win, i32::from(on)) == 0 };
+        if ok {
+            self.locked = on;
+        }
+        ok
+    }
+    /// The pointer is locked to the window (`pointer_lock`).
+    ///
+    /// SDK: stable (window)
+    pub fn pointer_locked(&self) -> bool {
+        self.locked
+    }
+    /// How far the mouse moved in this frame while the pointer is locked, in its own counts (not scaled).
+    ///
+    /// SDK: stable (window)
+    pub fn raw_motion(&self) -> (i32, i32) {
+        self.raw
     }
     /// Run the closure again right away instead of waiting for the next event. Call it every frame
     /// while work is in progress (a long copy done a piece per frame, an animation).
@@ -1193,6 +1385,11 @@ impl Ui {
     pub fn blur(&mut self) {
         self.focus = 0;
     }
+    /// Is this window the active one? A selection a program draws itself is filled with the accent only then, and
+    /// with `theme::line()` under normal text otherwise, as lists, tables and the sidebar do.
+    pub fn is_active(&self) -> bool {
+        self.focused
+    }
     /// Does any widget have the keyboard focus?
     pub fn has_focus(&self) -> bool {
         self.focus != 0
@@ -1200,6 +1397,14 @@ impl Ui {
     /// Is a modal dialog (dialog, prompt, popup menu) open? Menu shortcuts should usually be ignored then.
     pub fn modal_open(&self) -> bool {
         self.modal_prev
+    }
+
+    /// Did a text field have the keyboard when the last frame was drawn? A shortcut that such a field would
+    /// take for itself (undo, redo) asks this first.
+    ///
+    /// SDK: hidden
+    pub fn text_focused(&self) -> bool {
+        self.text_mode_sent != 0
     }
 
     // ------------------------------------------------------------------ input queries
@@ -1210,7 +1415,7 @@ impl Ui {
         matches!(self.key, Some(k) if k.mods & MOD_CTRL != 0 && k.code == letter as u32)
     }
     /// The key of this call: `code` is a Unicode character or one of `ui::key::{ENTER, TAB, ESC, BACKSPACE, DELETE,
-    /// LEFT, RIGHT, UP, DOWN, HOME, END, PGUP, PGDN}`; `mods` has `ui::MOD_SHIFT`, `ui::MOD_CTRL`, `ui::MOD_ALT`.
+    /// LEFT, RIGHT, UP, DOWN, HOME, END, PGUP, PGDN}`; `mods` has `ui::MOD_SHIFT`, `ui::MOD_CTRL`, `ui::MOD_ALT`, `ui::MOD_LEADER`.
     ///
     /// SDK: stable (window)
     pub fn key_pressed(&self) -> Option<Key> {
@@ -1231,6 +1436,12 @@ impl Ui {
     /// widget does not do itself, such as moving icons by dragging.
     pub fn pointer(&self) -> (i32, i32, bool) {
         (self.mouse.0, self.mouse.1, self.mouse_down)
+    }
+    /// The shape of the pointer while it is over the window, for this frame: a widget that draws itself calls
+    /// this in every frame in which the shape applies (`hover`, or a drag it owns). Without a call the pointer
+    /// is the arrow. The text widgets ask for the I-beam on their own.
+    pub fn set_pointer_shape(&mut self, shape: crate::win::Pointer) {
+        self.shape = shape;
     }
     /// Was Ctrl or Shift held at the last press of a button?
     pub fn ctrl_or_shift(&self) -> bool {
@@ -1347,6 +1558,22 @@ impl Ui {
         self.dimmed = rows.to_vec();
     }
 
+    /// Put a dim note after the name in each row of the next table ("where it is"). Indexed like the rows; an
+    /// empty one is none. A grid shows none.
+    pub fn row_notes(&mut self, notes: &[String]) {
+        self.notes = notes.to_vec();
+    }
+
+    /// How far the list or grid drawn last was scrolled, in pixels.
+    pub fn list_scroll(&self) -> i32 {
+        self.list_scroll
+    }
+
+    /// Scroll the next list or grid drawn there, as far as its content allows.
+    pub fn set_list_scroll(&mut self, to: i32) {
+        self.scroll_to = Some(to);
+    }
+
     /// Puts the widgets created inside `f` side by side, in a row as high as a control.
     ///
     /// SDK: stable (layout)
@@ -1432,7 +1659,7 @@ impl Ui {
         self.surf.fill(r.x, r.y, r.w, BORDER, line());
     }
 
-    fn id(&mut self) -> u32 {
+    pub(crate) fn id(&mut self) -> u32 {
         let i = self.next_id;
         self.next_id += 1;
         i
@@ -1455,7 +1682,7 @@ impl Ui {
     }
 
     fn hovered(&self, r: &Rect) -> bool {
-        r.contains(self.mouse.0, self.mouse.1)
+        !self.dnd.busy() && r.contains(self.mouse.0, self.mouse.1)
     }
 
     /// Press/release tracking shared by everything that behaves like a button: the widget is a Tab
@@ -1469,7 +1696,7 @@ impl Ui {
 
     /// `click_area` for a part of a widget that is one Tab stop as a whole (a cell of a segmented
     /// control, a sidebar entry): mouse only.
-    fn press_area(&mut self, id: u32, r: &Rect, enabled: bool) -> (bool, bool, bool) {
+    pub(crate) fn press_area(&mut self, id: u32, r: &Rect, enabled: bool) -> (bool, bool, bool) {
         let hover = enabled && self.hovered(r);
         if hover && self.pressed {
             self.active = id;
@@ -1546,7 +1773,7 @@ impl Ui {
     /// Keyboard side of a one-of-many widget (segmented control, sidebar, swatches): the whole group is
     /// one Tab stop, `id` being its first item, and the `back`/`forward` keys move the selection.
     /// Returns (has the focus, selection changed).
-    fn focus_choice(&mut self, id: u32, count: usize, selected: &mut usize, back: u32, forward: u32) -> (bool, bool) {
+    pub(crate) fn focus_choice(&mut self, id: u32, count: usize, selected: &mut usize, back: u32, forward: u32) -> (bool, bool) {
         if count == 0 || !self.focusable(id) {
             return (false, false);
         }
@@ -1705,6 +1932,10 @@ impl Ui {
     pub fn label(&mut self, text: &str) {
         self.text_in_font(Font::Body, text, fg());
     }
+    /// What is wrong, as a line of its own in the error colour.
+    pub fn error_label(&mut self, text: &str) {
+        self.text_in_font(Font::Body, text, text_red());
+    }
     /// Small gray text.
     ///
     /// SDK: stable (text)
@@ -1846,16 +2077,21 @@ impl Ui {
     }
     /// A button that holds one line glyph (`Icon::Back`, `Forward`, `Parent`).
     pub fn icon_button(&mut self, icon: Icon, enabled: bool) -> bool {
-        self.icon_button_impl(icon, enabled, false)
+        self.icon_button_impl(icon, ICON_BTN_W, enabled, false)
     }
-    /// An icon button for a view or mode that is on: filled with the accent.
-    pub fn icon_button_toggled(&mut self, icon: Icon, on: bool) -> bool {
-        self.icon_button_impl(icon, true, on)
+    /// `icon_button` of another width.
+    pub fn icon_button_w(&mut self, icon: Icon, w: i32) -> bool {
+        self.icon_button_impl(icon, w, true, false)
     }
 
-    fn icon_button_impl(&mut self, icon: Icon, enabled: bool, on: bool) -> bool {
+    /// An icon button for a view or mode that is on: filled with the accent.
+    pub fn icon_button_toggled(&mut self, icon: Icon, on: bool) -> bool {
+        self.icon_button_impl(icon, ICON_BTN_W, true, on)
+    }
+
+    fn icon_button_impl(&mut self, icon: Icon, w: i32, enabled: bool, on: bool) -> bool {
         let id = self.id();
-        let r = self.place(ICON_BTN_W, CTRL_H);
+        let r = self.place(w, CTRL_H);
         let (hover, down, clicked) = self.click_area(id, &r, enabled);
         let ink = if !enabled {
             disabled_fg()
@@ -2003,7 +2239,7 @@ impl Ui {
     /// Draw `pixels` (`side` x `side`, 0xAARRGGBB, opaque) with its top left corner at (x, y).
     pub fn pixels(&mut self, x: i32, y: i32, side: i32, pixels: &[u32]) {
         for (i, p) in pixels.iter().enumerate().take((side * side) as usize) {
-            self.surf.fill(x + i as i32 % side, y + i as i32 / side, 1, 1, *p);
+            self.surf.cell(x + i as i32 % side, y + i as i32 / side, 1, 1, *p);
         }
     }
 
@@ -2052,15 +2288,26 @@ impl Ui {
             } else if hover {
                 self.surf.fill(cell.x, cell.y, cell.w, cell.h, hover_bg());
             }
+            // the line after the tab before this one, over this tab's fill
+            if i > 0 {
+                self.surf.fill(cell.x - BORDER, cell.y, BORDER, cell.h, line());
+            }
             self.surf.text(Font::Small, x + TAB_PAD, cell.y + (cell.h - fh) / 2, n, if active || hover { fg() } else { text2() });
-            self.surf.fill(cell.x + cell.w, cell.y, BORDER, cell.h, line());
             if focused && active {
                 self.focus_ring(&cell, RADIUS_NONE, false);
             }
             x += tw + BORDER;
         }
+        if !names.is_empty() {
+            self.surf.fill(x - BORDER, r.y, BORDER, r.h, line()); // the line after the last tab
+        }
         self.surf.clip_reset();
         changed
+    }
+
+    /// The width a `slider` needs for a track of `track` pixels and its number.
+    pub fn slider_width(&self, track: i32) -> i32 {
+        track + LABEL_GAP + text_width(Font::Small, "100%")
     }
 
     /// Segmented control: a choice between two to four values. Returns true when the choice changed.
@@ -2186,6 +2433,18 @@ impl Ui {
         }
         let (mx, my) = self.mouse;
         let row_at = |my: i32, sy: i32| scrollmodel::row_at(my - body.y, body.h, sy, row_h, rows.len());
+        let role = self.dnd.role();
+        sy += self.drag_scroll(role, body, max_scroll, row_h / 2);
+        if let Some(i) = self.follow_arm(id) {
+            sel.set(i);
+            ev = TableEvent::Select(i);
+        }
+        self.row_middle = None;
+        if let Some(down) = self.middle_click.filter(|_| hover && !on_bar) {
+            // both ends of the click on the same row
+            let hit = row_at(my, sy).filter(|_| my >= body.y && down.1 >= body.y);
+            self.row_middle = hit.filter(|&i| row_at(down.1, sy) == Some(i) && r.contains(down.0, down.1));
+        }
         if hover && (self.pressed || self.right_pressed) && !on_bar {
             self.focus = id;
             self.consumed = true;
@@ -2214,8 +2473,12 @@ impl Ui {
                     match hit {
                         Some(i) if multi && self.press_mods & MOD_CTRL != 0 => sel.toggle(i),
                         Some(i) if multi && self.press_mods & MOD_SHIFT != 0 => sel.extend_to(i),
+                        Some(i) if role.source && dragmodel::keeps_selection(sel.is_selected(i), sel.count()) => {}
                         Some(i) => sel.set(i),
                         None => sel.clear(),
+                    }
+                    if let Some(i) = hit.filter(|&i| role.source && sel.is_selected(i)) {
+                        self.arm_drag(id, i, self.press_mods & (MOD_CTRL | MOD_SHIFT) == 0 && sel.count() > 1);
                     }
                     ev = match hit {
                         Some(i) if self.double && sel.count() == 1 => TableEvent::Open(i),
@@ -2275,8 +2538,17 @@ impl Ui {
                 sy = sy.min(y).max(y + TABLE_ROW_H - body.h);
             }
         }
+        if let Some(to) = self.scroll_to.take() {
+            sy = to;
+        }
         sy = sy.clamp(0, max_scroll);
         self.state(id).sy = sy;
+        self.list_scroll = sy;
+        let notes = core::mem::take(&mut self.notes);
+        let lit = self.dnd.zone(role.zone, outer, |_, y| {
+            let i = scrollmodel::row_at(y - body.y, body.h, sy, row_h, rows.len())?;
+            Some((i, Rect { x: body.x, y: body.y + i as i32 * row_h - sy, w: body.w, h: row_h }))
+        });
         // ---- draw ---- (design-system.md, "Table": no zebra rows, no grid lines)
         self.surf.fill(r.x, r.y, r.w, r.h, under_all);
         let clip_to = |s: &mut Surface, a: &Rect, x: i32, w: i32, y: i32, h: i32| {
@@ -2295,16 +2567,19 @@ impl Ui {
             }
             let row = &rows[i];
             let is_sel = sel.is_selected(i);
-            let hot = !is_sel && hover && !on_bar && my >= y && my < y + row_h && my >= body.y;
+            let target = lit == Some(i);
+            let faded = self.dimmed.get(i).copied().unwrap_or(false);
+            // a selected row has no fill while it is being dragged away or is itself the target of a drop
+            let filled = is_sel && !target && !(faded && self.dnd.lifting());
+            let hot = !filled && (target || hover && !on_bar && my >= y && my < y + row_h && my >= body.y);
             clip_to(&mut self.surf, &body, body.x, body.w, y, row_h);
-            if is_sel {
+            if filled {
                 // selected: accent with on-accent content; LINE with normal text when the window is not active
                 self.surf.fill(body.x, y, body.w, row_h, if active { accent() } else { line() });
             } else if hot {
                 self.surf.fill(body.x, y, body.w, row_h, hover_bg());
             }
-            let on_sel = is_sel && active;
-            let faded = self.dimmed.get(i).copied().unwrap_or(false);
+            let on_sel = filled && active;
             let mut x = r.x;
             for (ci, c) in cols.iter().enumerate() {
                 let mut cw = col_w(c);
@@ -2324,7 +2599,7 @@ impl Ui {
                         let ty = y + (row_h - ICON_TILE) / 2;
                         draw_icon(&mut self.surf, icons.get(i).copied().unwrap_or(Icon::None), tx, ty, ICON_TILE, on_sel);
                         if faded {
-                            self.fade(tx, ty, ICON_TILE, ICON_TILE, if on_sel { accent() } else if is_sel { line() } else if hot { hover_bg() } else { bg() });
+                            self.fade(tx, ty, ICON_TILE, ICON_TILE, if on_sel { accent() } else if filled { line() } else if hot { hover_bg() } else { bg() });
                         }
                         tx += ICON_TILE + LABEL_GAP;
                         room -= ICON_TILE + LABEL_GAP;
@@ -2344,11 +2619,25 @@ impl Ui {
                     } else {
                         fg()
                     };
-                    let under = if on_sel { accent() } else if is_sel { line() } else if hot { hover_bg() } else { bg() };
+                    let under = if on_sel { accent() } else if filled { line() } else if hot { hover_bg() } else { bg() };
                     let ink = if faded { mix(ink, under, FADED_ALPHA) } else { ink };
                     self.surf.text(font, tx, y + (row_h - font_height(font)) / 2, &shown, ink);
+                    // the note takes what the name leaves, losing its start; under a few characters it is left out
+                    if let Some(note) = notes.get(i).filter(|n| ci == 0 && !n.is_empty()) {
+                        let nx = tx + text_width(font, &shown) + LABEL_GAP;
+                        let room = x + cw - m.pad - nx;
+                        if text_width(Font::Small, note) <= room || room >= NOTE_MIN_CELLS * char_width(Font::Small) {
+                            let note = fit_text_end(Font::Small, note, room);
+                            let color = if filled { ink } else if faded { mix(text2(), under, FADED_ALPHA) } else { text2() };
+                            self.surf.text(Font::Small, nx, y + (row_h - font_height(Font::Small)) / 2, &note, color);
+                        }
+                    }
                 }
                 x += col_w(c);
+            }
+            if target {
+                clip_to(&mut self.surf, &body, body.x, body.w, y, row_h);
+                self.light(Rect { x: body.x, y, w: body.w, h: row_h });
             }
         }
         self.dimmed.clear();
@@ -2491,6 +2780,29 @@ impl Ui {
         clicked
     }
 
+    /// A switch pinned under a list: a line, then a row of `FOOTER_SWITCH_H` with the small label at the left and
+    /// the switch at the right. `on` is the colour of the track while it is on. `true` when it changed.
+    pub fn footer_switch(&mut self, label: &str, value: &mut bool, on: Color) -> bool {
+        let id = self.id();
+        let w = self.width_available();
+        let line_at = self.place(w, BORDER);
+        self.surf.fill(line_at.x, line_at.y, line_at.w, BORDER, line());
+        let r = self.place(w, FOOTER_SWITCH_H - BORDER);
+        let sw = Rect { x: r.x + r.w - FOOTER_PAD - SWITCH_W, y: r.y + (r.h - SWITCH_H) / 2, w: SWITCH_W, h: SWITCH_H };
+        let (_, _, clicked) = self.click_area(id, &r, true);
+        if clicked {
+            *value = !*value;
+        }
+        self.surf.text(Font::Small, r.x + FOOTER_PAD, r.y + (r.h - font_height(Font::Small)) / 2, label, fg());
+        self.surf.rrect(sw.x, sw.y, sw.w, sw.h, SWITCH_H / 2, line());
+        self.surf.rrect(sw.x + BORDER, sw.y + BORDER, sw.w - 2 * BORDER, sw.h - 2 * BORDER, SWITCH_H / 2 - BORDER, if *value { on } else { bar_bg() });
+        let kr = SWITCH_KNOB / 2;
+        let kx = if *value { sw.x + sw.w - BORDER - kr } else { sw.x + BORDER + kr };
+        self.surf.circle(kx, sw.y + sw.h / 2, kr, if *value { on_accent() } else { text2() });
+        self.ring_square(&r, false);
+        clicked
+    }
+
     /// A row of color swatches. Returns true when another one was chosen. One Tab stop; Left and Right
     /// change the choice.
     pub fn swatches(&mut self, colors: &[Color], selected: &mut usize) -> bool {
@@ -2557,6 +2869,40 @@ impl Ui {
         changed
     }
 
+    /// A row of boxes of `size` to choose one from, spread over the available width, each with its name below:
+    /// `draw(surface, i, box, fill)` draws into box `i` over its fill. The chosen one has a ring in the accent line
+    /// color. One Tab stop; Left and Right change the choice. Returns true when it changed.
+    pub fn option_tiles(
+        &mut self, names: &[&str], (w, h): (i32, i32), selected: &mut usize,
+        mut draw: impl FnMut(&mut Surface, usize, Rect, Color),
+    ) -> bool {
+        let count = names.len() as i32;
+        let row_w = self.width_available();
+        let gap = if count > 1 { ((row_w - count * w) / (count - 1)).max(SP1) } else { 0 };
+        let r = self.place(row_w, h + SP1 / 2 + font_height(Font::Small));
+        let (focused, mut changed) = self.focus_choice(self.next_id, names.len(), selected, key::LEFT, key::RIGHT);
+        for (i, name) in names.iter().enumerate() {
+            let id = self.id();
+            let cell = Rect { x: r.x + i as i32 * (w + gap), y: r.y, w, h };
+            let (hover, down, clicked) = self.press_area(id, &cell, true);
+            if clicked && *selected != i {
+                *selected = i;
+                changed = true;
+            }
+            let chosen = *selected == i;
+            let fill = if down { line() } else if hover { hover_bg() } else { ctrl() };
+            self.surf.rrect(cell.x, cell.y, w, h, RADIUS, fill);
+            draw(&mut self.surf, i, cell, fill);
+            self.surf.border(cell.x, cell.y, w, h, RADIUS, if chosen { 2 * BORDER } else { BORDER }, if chosen { accent_line() } else { line() });
+            if chosen && focused {
+                self.focus_ring(&cell, RADIUS, false);
+            }
+            let x = cell.x + (w - text_width(Font::Small, name)) / 2;
+            self.surf.text(Font::Small, x, cell.y + h + SP1 / 2, name, if chosen { fg() } else { text2() });
+        }
+        changed
+    }
+
     /// The space below each widget from here on, instead of the usual one (a dialog with close rows).
     pub fn row_gap(&mut self, px: i32) {
         self.gap = px;
@@ -2574,17 +2920,68 @@ impl Ui {
     /// `sidebar` with a glyph on each tile (`Icon::Folder`, `Text`, `App` ...; `Icon::None` for a plain
     /// tile).
     pub fn sidebar_tiles(&mut self, items: &[(&str, Color, Icon)], selected: &mut usize) -> bool {
-        let rows: Vec<(&str, Option<Color>, Icon)> = items.iter().map(|i| (i.0, Some(i.1), i.2)).collect();
+        let rows: Vec<(&str, Option<Color>, Icon, &str)> = items.iter().map(|i| (i.0, Some(i.1), i.2, "")).collect();
         self.sidebar_rows(&rows, selected)
+    }
+
+    /// A click of the middle button on `r`: pressed and let go on it.
+    pub(crate) fn middle_on(&self, r: &Rect) -> bool {
+        self.middle_click.is_some_and(|down| r.contains(down.0, down.1)) && self.hovered(r)
+    }
+
+    /// The row of the last sidebar that was clicked with the middle button in this frame.
+    pub fn sidebar_middle(&mut self) -> Option<usize> {
+        self.side_middle.take()
+    }
+
+    /// The row or item of the last table or icon grid that was clicked with the middle button in this frame.
+    /// It neither selects nor opens: what it does is the program's.
+    pub fn row_middle(&mut self) -> Option<usize> {
+        self.row_middle.take()
+    }
+
+    /// Marks at the right end of the rows of the next sidebar, indexed like its rows.
+    pub fn sidebar_marks(&mut self, marks: &[RowMark]) {
+        self.side_marks = marks.to_vec();
+    }
+
+    /// The row whose mark was clicked in the last sidebar drawn in this frame. The row is not chosen by it.
+    pub fn sidebar_mark_chosen(&mut self) -> Option<usize> {
+        self.side_marked.take()
+    }
+
+    /// One mark, the look of all of them: `over` says the pointer is on a button, `ink` is the row's text color
+    /// where it is filled with the accent.
+    fn draw_row_mark(&mut self, mark: RowMark, at: &Rect, over: bool, ink: Option<Color>) {
+        let name = match mark {
+            RowMark::None => return,
+            RowMark::Button(name) | RowMark::Still(name) => name,
+        };
+        if over {
+            self.surf.rrect(at.x, at.y, at.w, at.h, RADIUS, line());
+        }
+        let color = if over { fg() } else { ink.unwrap_or_else(text2) };
+        self.surf.icon12(name, at.x + (at.w - ICON12) / 2, at.y + (at.h - ICON12) / 2, color);
+    }
+
+    /// Has the last sidebar drawn the keyboard? Ask after it is drawn.
+    pub fn sidebar_focused(&self) -> bool {
+        self.side_focused
+    }
+
+    /// The row of the last sidebar that a right click fell on in this frame.
+    pub fn sidebar_menu(&mut self) -> Option<usize> {
+        self.side_menu.take()
     }
 
     /// `sidebar` with plain rows: labels only, no tiles.
     pub fn sidebar_plain(&mut self, items: &[&str], selected: &mut usize) -> bool {
-        let rows: Vec<(&str, Option<Color>, Icon)> = items.iter().map(|&i| (i, None, Icon::None)).collect();
+        let rows: Vec<(&str, Option<Color>, Icon, &str)> = items.iter().map(|&i| (i, None, Icon::None, "")).collect();
         self.sidebar_rows(&rows, selected)
     }
 
-    fn sidebar_rows(&mut self, items: &[(&str, Option<Color>, Icon)], selected: &mut usize) -> bool {
+    /// The rows of every sidebar: (label, tile color, tile icon, 10 px line glyph on the tile or "").
+    pub(crate) fn sidebar_rows(&mut self, items: &[(&str, Option<Color>, Icon, &str)], selected: &mut usize) -> bool {
         let mut changed = false;
         let w = self.width_available();
         let gap = self.gap;
@@ -2594,6 +2991,7 @@ impl Ui {
         self.surf.fill(sx, sy, w, sh, bar_bg());
         self.surf.fill(sx + w - BORDER, sy, BORDER, sh, line());
         let (focused, moved) = self.focus_choice(self.next_id, items.len(), selected, key::UP, key::DOWN);
+        self.side_focused = focused;
         changed |= moved;
         // the arrow keys must not stop on a separator or a heading
         let fixed = |i: usize| items.get(i).map(|it| it.0 == "-" || it.0.starts_with('#')).unwrap_or(true);
@@ -2618,7 +3016,58 @@ impl Ui {
             *selected = to.min(items.len().saturating_sub(1));
         }
         let fh = font_height(Font::Body);
-        for (i, (label, color, icon)) in items.iter().enumerate() {
+        let role = self.dnd.role();
+        let area = Rect { x: sx, y: sy, w, h: sh };
+        let widget = self.next_id;
+        let height = |i: usize, label: &str| {
+            let air = if i == 0 { SP2 } else { 0 };
+            if label == "-" { 2 * SP2 + BORDER } else if label.starts_with('#') { air + DENSE_ROW_H } else { ROW_H }
+        };
+        let total: i32 = items.iter().enumerate().map(|(i, it)| height(i, it.0)).sum();
+        // a sidebar that does not fit scrolls
+        let max_scroll = (total - sh).max(0);
+        let was = self.state(widget).sy;
+        let (mut off, on_bar) = self.sb_input(widget, &area, was, max_scroll, total);
+        if self.hovered(&area) && self.scroll != 0 {
+            off -= self.take_wheel(max_scroll) * ROW_H * 3;
+        }
+        off += self.drag_scroll(role, area, max_scroll, ROW_H / 2);
+        if moved && max_scroll > 0 {
+            let above: i32 = items.iter().enumerate().take(*selected).map(|(i, it)| height(i, it.0)).sum();
+            off = off.min(above).max(above + ROW_H - sh);
+        }
+        off = off.clamp(0, max_scroll);
+        self.state(widget).sy = off;
+        let row_w = w - BORDER - if max_scroll > 0 { SCROLL_W } else { 0 };
+        let rows: Vec<(usize, Rect)> = {
+            let mut y = sy - off;
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| {
+                    let h = height(i, it.0);
+                    let r = Rect { x: sx, y, w: row_w, h };
+                    y += h;
+                    (it.0 != "-" && !it.0.starts_with('#')).then_some((i, r))
+                })
+                .collect()
+        };
+        let lit = self.dnd.zone(role.zone, area, |x, y| rows.iter().copied().find(|r| r.1.contains(x, y)));
+        self.dnd.keep_rows(role.zone, &rows);
+        if let Some(i) = self.follow_arm(widget) {
+            *selected = i;
+        }
+        self.side_menu = None;
+        self.side_middle = None;
+        self.side_marked = None;
+        // rows scrolled out of the strip take no pointer and are not drawn over what is around it
+        let pointer = self.mouse;
+        if !area.contains(pointer.0, pointer.1) || on_bar {
+            self.mouse = (-1, -1);
+        }
+        self.surf.clip(sx, sy, w - BORDER, sh);
+        self.cy -= off;
+        for (i, (label, color, icon, glyph)) in items.iter().enumerate() {
             let id = self.id();
             if *label == "-" {
                 let r = self.place(w, 2 * SP2 + BORDER);
@@ -2632,31 +3081,80 @@ impl Ui {
                 self.surf.text(Font::Small, r.x + CELL_PAD, r.y + air + (DENSE_ROW_H - font_height(Font::Small)) / 2, heading, text2());
                 continue;
             }
-            let r = self.place(w - BORDER, ROW_H);
-            let (hover, _, clicked) = self.press_area(id, &r, true);
+            let r = self.place(row_w, ROW_H);
+            let mark = self.side_marks.get(i).copied().unwrap_or(RowMark::None);
+            let mark_at = Rect { x: r.x + r.w - CELL_PAD - ICON_TILE, y: r.y + (r.h - ICON_TILE) / 2, w: ICON_TILE, h: ICON_TILE };
+            // the pointer on a mark that is a button is not on the row
+            let on_mark = matches!(mark, RowMark::Button(_)) && self.hovered(&mark_at);
+            if self.right_pressed && self.hovered(&r) {
+                self.side_menu = Some(i);
+            }
+            if self.middle_on(&r) {
+                self.side_middle = Some(i);
+            }
+            if role.source && self.pressed && self.hovered(&r) && !on_mark {
+                self.arm_drag(widget, i, false);
+            }
+            let (row_hover, _, clicked) = self.press_area(id, &r, !on_mark);
+            if on_mark && self.press_area(id | MARK_ID, &mark_at, true).2 {
+                self.side_marked = Some(i);
+            }
+            let hover = row_hover || on_mark;
             if clicked && *selected != i {
                 *selected = i;
                 changed = true;
             }
             let sel = *selected == i;
-            let active = sel && self.focused;
-            if sel {
-                self.surf.fill(r.x, r.y, r.w, r.h, if active { accent() } else { line() });
-            } else if hover {
-                self.surf.fill(r.x, r.y, r.w, r.h, hover_bg());
+            let faded = self.dimmed.get(i).copied().unwrap_or(false);
+            let target = lit == Some(i);
+            // no fill of its own while the row is dragged away or is the target of a drop
+            let filled = sel && !target && !(faded && self.dnd.lifting());
+            let active = filled && self.focused && !faded; // a faded row is not somewhere one is
+            // and a chosen one that is faded (a folder that is not there) has the hover color
+            let fill = if active {
+                Some(accent())
+            } else if filled && !faded {
+                Some(line())
+            } else if filled || hover || target {
+                Some(hover_bg())
+            } else {
+                None
+            };
+            let under = fill.unwrap_or_else(bar_bg);
+            if let Some(color) = fill {
+                self.surf.fill(r.x, r.y, r.w, r.h, color);
             }
             let mut tx = r.x + CELL_PAD;
             if let Some(color) = color {
                 // the tile keeps its own color in every state
                 draw_tile(&mut self.surf, *icon, tx, r.y + (r.h - ICON_TILE) / 2, ICON_TILE, *color);
+                if !glyph.is_empty() {
+                    let inset = (ICON_TILE - ICON_GLYPH) / 2;
+                    self.surf.icon10(glyph, tx + inset, r.y + (r.h - ICON_TILE) / 2 + inset, on_accent());
+                }
+                if faded {
+                    self.fade(tx, r.y + (r.h - ICON_TILE) / 2, ICON_TILE, ICON_TILE, under);
+                }
                 tx += ICON_TILE + LABEL_GAP;
             }
-            let shown = fit_text(Font::Body, label, r.x + r.w - CELL_PAD - tx);
-            self.surf.text(Font::Body, tx, r.y + (r.h - fh) / 2, &shown, if active { on_accent() } else { fg() });
-            if sel && focused {
+            let end = if mark == RowMark::None { r.x + r.w - CELL_PAD } else { mark_at.x - LABEL_GAP };
+            let shown = fit_text(Font::Body, label, end - tx);
+            let ink = if active { on_accent() } else { fg() };
+            self.surf.text(Font::Body, tx, r.y + (r.h - fh) / 2, &shown, if faded { mix(ink, under, FADED_ALPHA) } else { ink });
+            self.draw_row_mark(mark, &mark_at, on_mark, active.then(on_accent));
+            if sel && focused && !target {
                 self.focus_ring(&r, RADIUS_NONE, active);
             }
+            if target {
+                self.light(r);
+            }
         }
+        self.dimmed.clear();
+        self.side_marks.clear();
+        self.mouse = pointer;
+        self.surf.clip_reset();
+        self.cy += off;
+        self.sb_draw(widget, &area, off, max_scroll, total);
         self.gap = gap;
         self.cy += gap;
         changed
@@ -2780,8 +3278,15 @@ impl Ui {
         let vw = text_width(Font::Small, "100%");
         let kr = SLIDER_KNOB / 2;
         let (tx0, tx1) = (r.x + kr, (r.x + r.w - vw - LABEL_GAP - kr).max(r.x + kr + 1));
+        self.slider_at(id, &r, (tx0, tx1), value, |v| alloc::format!("{}%", v))
+    }
+
+    /// Input and drawing of a slider in `r`: the track runs from `tx0` to `tx1`, and the value's text (`text`
+    /// gets the value) ends at the right edge of `r`.
+    pub(crate) fn slider_at(&mut self, id: u32, r: &Rect, (tx0, tx1): (i32, i32), value: &mut i32, text: impl Fn(i32) -> String) -> bool {
+        let kr = SLIDER_KNOB / 2;
         let old = *value;
-        if self.hovered(&r) && self.pressed {
+        if self.hovered(r) && self.pressed {
             self.active = id;
             self.focus = id;
             self.consumed = true;
@@ -2796,7 +3301,7 @@ impl Ui {
                 Some(k) if k.plain() && k.code == key::RIGHT => *value = (*value + 1).min(100),
                 _ => {}
             }
-            self.focus_ring(&r, RADIUS, false);
+            self.focus_ring(r, RADIUS, false);
         }
         let v = (*value).clamp(0, 100);
         let ty = r.y + (r.h - SLIDER_TRACK) / 2;
@@ -2810,8 +3315,7 @@ impl Ui {
         // knob: BG with a DIM outline (TEXT while dragged)
         self.surf.circle(kx, r.y + r.h / 2, kr, if dragging { fg() } else { text2() });
         self.surf.circle(kx, r.y + r.h / 2, kr - BORDER, bg());
-        let mut text = String::new();
-        let _ = core::fmt::Write::write_fmt(&mut text, format_args!("{}%", v));
+        let text = text(v);
         self.surf.text(Font::Small, r.x + r.w - text_width(Font::Small, &text), r.y + (r.h - font_height(Font::Small)) / 2, &text, text2());
         *value != old
     }
@@ -2826,18 +3330,78 @@ impl Ui {
     /// A status bar with counts or the position at the left and a state at the right; `error` shows the
     /// left text as an error.
     pub fn status_bar_parts(&mut self, left: &str, right: &str, error: bool) {
-        // a line, then the bar
+        self.status_bar_choice(left, "", right, error);
+    }
+
+    /// `status_bar_parts` with a word that can be clicked before the right text: true when it was. `at` of the
+    /// click is where a menu for it belongs (`status_bar_top`).
+    pub fn status_bar_choice(&mut self, left: &str, choice: &str, right: &str, error: bool) -> bool {
+        // the bar, then the line above it
         let y = self.h - STATUS_H;
         self.surf.clip_reset();
-        self.surf.fill(0, y - BORDER, self.w, BORDER, line());
         self.surf.fill(0, y, self.w, STATUS_H, bar_bg());
+        self.surf.fill(0, y - BORDER, self.w, BORDER, line());
         let ty = y + (STATUS_H - font_height(Font::Small)) / 2;
         let rw = if right.is_empty() { 0 } else { text_width(Font::Small, right) + CELL_PAD };
-        let shown = fit_text(Font::Small, left, self.w - rw - 2 * CELL_PAD);
+        let cw = if choice.is_empty() { 0 } else { text_width(Font::Small, choice) + CELL_PAD };
+        let shown = fit_text(Font::Small, left, self.w - rw - cw - 2 * CELL_PAD);
         self.surf.text(Font::Small, CELL_PAD, ty, &shown, if error { text_red() } else { text2() });
         if rw > 0 {
             self.surf.text(Font::Small, self.w - rw, ty, right, text2());
         }
+        if cw == 0 {
+            return false;
+        }
+        let area = Rect { x: self.w - rw - cw, y, w: cw, h: STATUS_H };
+        let hover = self.hovered(&area);
+        self.surf.text(Font::Small, area.x, ty, choice, if hover { fg() } else { text2() });
+        hover && self.pressed
+    }
+
+    /// The top of the status bar.
+    pub fn status_bar_top(&self) -> i32 {
+        self.h - STATUS_H
+    }
+
+    /// A status bar that warns: `warning` in yellow at the left, `right` as in `status_bar_parts`.
+    pub fn status_bar_warning(&mut self, warning: &str, right: &str) {
+        self.status_bar_parts("", right, false);
+        let y = self.h - STATUS_H + (STATUS_H - font_height(Font::Small)) / 2;
+        self.surf.text(Font::Small, CELL_PAD, y, warning, text_yellow());
+    }
+
+    // ------------------------------------------------------------------ capture
+    /// The round shutter button of a capture strip: a ring around a disc in the accent color. True when it
+    /// was clicked, or activated while it has the keyboard focus.
+    ///
+    /// SDK: experimental
+    pub fn shutter(&mut self, at: Rect, enabled: bool) -> bool {
+        let id = self.id();
+        let (hover, down, clicked) = self.click_area(id, &at, enabled);
+        let (cx, cy, r) = (at.x + at.w / 2, at.y + at.h / 2, at.w.min(at.h) / 2);
+        self.surf.circle(cx, cy, r, if !enabled { line() } else if down || hover { fg() } else { text2() });
+        self.surf.circle(cx, cy, r - FOCUS_RING, bg());
+        self.surf.circle(cx, cy, r - 2 * FOCUS_RING, if !enabled { line() } else if down { text2() } else { accent() });
+        if core::mem::take(&mut self.ring) && self.tab.keyboard {
+            self.surf.circle(cx, cy, r, theme::focus_ring(false));
+            self.surf.circle(cx, cy, r - FOCUS_RING, bg());
+            self.surf.circle(cx, cy, r - 2 * FOCUS_RING, accent());
+        }
+        clicked
+    }
+
+    /// A small picture that is a button: `pixels` (0x00RRGGBB, `w` x `h`) inside a `LINE` border at `(x, y)`.
+    /// `version` stands for the pixels, as in `Surface::blit`.
+    ///
+    /// SDK: experimental
+    pub fn picture_button(&mut self, x: i32, y: i32, w: i32, h: i32, pixels: &[u32], version: u32) -> bool {
+        let id = self.id();
+        let r = Rect { x, y, w: w + 2 * BORDER, h: h + 2 * BORDER };
+        let (hover, _, clicked) = self.click_area(id, &r, true);
+        self.surf.blit(x + BORDER, y + BORDER, w, h, pixels, version);
+        self.surf.border(r.x, r.y, r.w, r.h, RADIUS_NONE, BORDER, if hover { fg() } else { line() });
+        self.ring(&r, false);
+        clicked
     }
 
     // ------------------------------------------------------------------ single-line text input
@@ -2925,15 +3489,15 @@ impl Ui {
                 self.modal_now = true; // while the list is open the other widgets get no input
             }
         }
-        // closed control: SURFACE with a LINE border, the option, a dim letter "v" at the right
+        // closed control: SURFACE with a LINE border, the option, a dim chevron at the right
         self.surf.rrect(r.x, r.y, r.w, r.h, RADIUS, if down { line() } else if hover { hover_bg() } else { ctrl() });
         self.surf.border(r.x, r.y, r.w, r.h, RADIUS, BORDER, line());
         let fh = font_height(Font::Small);
         let label = options.get(*selected).copied().unwrap_or("");
-        let arrow_w = text_width(Font::Small, "v");
+        let arrow_w = ICON12;
         let shown = fit_text(Font::Small, label, r.w - 2 * (CELL_PAD + BORDER) - arrow_w - CELL_PAD);
         self.surf.text(Font::Small, r.x + BORDER + CELL_PAD, r.y + (r.h - fh) / 2, &shown, fg());
-        self.surf.text(Font::Small, r.x + r.w - BORDER - CELL_PAD - arrow_w, r.y + (r.h - fh) / 2, "v", text2());
+        self.surf.icon12("down", r.x + r.w - BORDER - CELL_PAD - arrow_w, r.y + (r.h - ICON12) / 2, text2());
         if core::mem::take(&mut self.ring) {
             self.focus_frame(&r, RADIUS, true);
         }
@@ -2972,7 +3536,6 @@ impl Ui {
         let area = Rect { x: d.x, y, w: d.w, h };
         self.surf.clip_reset();
         self.surf.fill(area.x, area.y, area.w, area.h, menu_bg());
-        self.surf.border(area.x, area.y, area.w, area.h, RADIUS_NONE, BORDER, line());
         let (mx, my) = self.mouse;
         let inside = area.contains(mx, my);
         let body = Rect { x: area.x + BORDER, y: y + BORDER + MENU_PAD_Y, w: area.w - 2 * BORDER, h: shown_rows * MENU_ROW_H };
@@ -3034,6 +3597,7 @@ impl Ui {
         }
         self.surf.clip_reset();
         self.sb_draw(d.id, &body, sy, max_scroll, n * MENU_ROW_H);
+        self.surf.border(area.x, area.y, area.w, area.h, RADIUS_NONE, BORDER, line());
         if let Some(i) = pick {
             self.drop_pick = Some((d.id, i));
             close = true;
@@ -3055,6 +3619,14 @@ impl Ui {
     /// Draw the next text field in its error state, for a row that shows the message elsewhere.
     pub fn mark_error(&mut self) {
         self.field_error = true;
+    }
+
+    /// Keep `px` pixels at the right of the next text field free: its text, its caret and its scrolling stop
+    /// there, for something the app draws inside the field.
+    ///
+    /// SDK: hidden
+    pub fn end_inset(&mut self, px: i32) {
+        self.field_end_inset = px;
     }
 
     /// A text field with a check: while `error` is not empty the field has the error border and the
@@ -3153,27 +3725,24 @@ impl Ui {
             }
         };
         let (mx, _) = self.mouse;
-        // context menu: Cut, Copy, Paste, Select All (a password is never cut or copied). A right click
-        // opens it and leaves the caret and the selection where they are.
-        const FIELD_CUT: usize = 0;
-        const FIELD_COPY: usize = 1;
-        const FIELD_PASTE: usize = 2;
-        const FIELD_ALL: usize = 4;
+        // context menu: Cut, Copy, Paste, Select all. A right click opens it and leaves the caret and the
+        // selection where they are. A choice from it or from the menu bar is carried out as its shortcut is.
         self.text_menu_seen(id);
-        if let Some(choice) = self.text_menu_take(id) {
+        // the items of the context menu, in order
+        const FIELD_MENU: [Option<EditCommand>; 5] =
+            [Some(EditCommand::Cut), Some(EditCommand::Copy), Some(EditCommand::Paste), None, Some(EditCommand::SelectAll)];
+        let chosen = self.text_menu_take(id).and_then(|i| FIELD_MENU.get(i).copied().flatten());
+        let sent = if self.edit_waits(id) {
+            let can = self.field_edit_state(id, text, opts);
+            self.edit_take(id, can)
+        } else {
+            None
+        };
+        if let Some(command) = chosen.or(sent) {
             let st = self.state(id);
             let mut cur = st.cur;
             let mut hist = core::mem::take(&mut st.hist);
-            cur.clamp(text);
-            match choice {
-                FIELD_CUT => changed |= editor::cut(text, &mut cur, &mut hist, opts, &mut SystemClipboard),
-                FIELD_COPY => {
-                    editor::copy_selection(text, &cur, &hist, opts, &mut SystemClipboard);
-                }
-                FIELD_PASTE => changed |= editor::paste(text, &mut cur, &mut hist, opts, &mut SystemClipboard),
-                FIELD_ALL => editor::select_all(text, &mut cur),
-                _ => {}
-            }
+            changed |= textmodel::apply_edit(command, text, &mut cur, &mut hist, opts, &mut SystemClipboard);
             let st = self.state(id);
             st.cur = cur;
             st.hist = hist;
@@ -3182,18 +3751,21 @@ impl Ui {
         if hover && self.right_pressed {
             self.focus = id;
             self.consumed = true;
-            let has_sel = self.state(id).cur.selection().is_some() && !password;
+            let can = self.field_edit_state(id, text, opts);
             let mark = |on: bool, s: &str| -> String { alloc::format!("{}{}", if on { "" } else { "!" }, s) };
             let items = alloc::vec![
-                mark(has_sel, "Cut\tCtrl+X"),
-                mark(has_sel, "Copy\tCtrl+C"),
-                mark(sys::clipboard_text().is_some(), "Paste\tCtrl+V"),
+                mark(can.cut, "Cut\tCtrl+X"),
+                mark(can.copy, "Copy\tCtrl+C"),
+                mark(can.paste, "Paste\tCtrl+V"),
                 String::from("-"),
-                mark(!text.is_empty(), "Select All\tCtrl+A"),
+                mark(can.select_all, "Select all\tCtrl+A"),
             ];
             self.text_menu_open(id, items);
         }
         // mouse: click places the caret, Shift+click and dragging select, double-click selects a word
+        if hover || (self.active == id && self.mouse_down) {
+            self.shape = crate::win::Pointer::Text;
+        }
         if (hover && self.pressed) || (self.active == id && self.mouse_down) {
             let sx = self.state(id).sx;
             let idx = if password {
@@ -3219,7 +3791,7 @@ impl Ui {
                 } else {
                     st.cur = Cursor { pos: idx, anchor: Some(idx) };
                 }
-            } else if !self.word_selected {
+            } else if !self.word_selected && self.dragged {
                 self.state(id).cur.pos = idx;
             }
         }
@@ -3263,7 +3835,6 @@ impl Ui {
         }
         let fh = font_height(font);
         let ty = r.y + (r.h - fh) / 2;
-        let inner_w = r.w - 2 * pad;
         let masked;
         let shown: &str = if password {
             masked = mask(text);
@@ -3278,21 +3849,14 @@ impl Ui {
                 p
             }
         };
-        let (pos, sel, mut sx) = {
+        let (pos, sel, sx) = {
             let st = self.state(id);
             st.cur.clamp(text);
             (to_shown(st.cur.pos), st.cur.selection().map(|(a, b)| (to_shown(a), to_shown(b))), st.sx)
         };
         let cx = text_width(font, &shown[..pos]);
-        if cx - sx > inner_w - 2 {
-            sx = cx - inner_w + 2;
-        }
-        if cx - sx < 0 {
-            sx = cx;
-        }
-        if text_width(font, shown) <= inner_w {
-            sx = 0;
-        }
+        let inset = core::mem::take(&mut self.field_end_inset);
+        let (inner_w, sx) = crate::layoutmodel::field_view(r.w, pad, inset, text_width(font, shown), cx, sx);
         self.state(id).sx = sx;
         self.surf.clip(r.x + pad, r.y + BORDER, inner_w, r.h - 2 * BORDER);
         self.surf.text(font, r.x + pad - sx, ty, shown, fg());
@@ -3311,6 +3875,10 @@ impl Ui {
             self.draw_caret(r.x + pad + cx - sx, ty + BORDER, CARET_W, fh - 2 * BORDER, fg());
         }
         self.surf.clip_reset();
+        if self.focus == id && self.edit_wanted() {
+            let can = self.field_edit_state(id, text, opts);
+            self.edit_record(id, can);
+        }
         (changed, submitted)
     }
 
@@ -3342,11 +3910,19 @@ impl Ui {
         if hover && self.scroll != 0 {
             sy -= self.take_wheel(max_scroll) * ROW_H * 3;
         }
+        let role = self.dnd.role();
+        sy += self.drag_scroll(role, r, max_scroll, ROW_H / 2);
+        if let Some(i) = self.follow_arm(id) {
+            *selected = Some(i);
+        }
         if hover && self.pressed && !on_bar {
             self.focus = id;
             self.consumed = true;
             let idx = (self.mouse.1 - r.y + sy) / ROW_H;
             if self.mouse.1 >= r.y && idx >= 0 && idx < n {
+                if role.source {
+                    self.arm_drag(id, idx as usize, false);
+                }
                 *selected = Some(idx as usize);
                 ev = if self.double { ListEvent::Open(idx as usize) } else { ListEvent::Select(idx as usize) };
             }
@@ -3385,6 +3961,10 @@ impl Ui {
         }
         sy = sy.clamp(0, max_scroll);
         self.state(id).sy = sy;
+        let lit = self.dnd.zone(role.zone, outer, |_, y| {
+            let i = scrollmodel::row_at(y - r.y, r.h, sy, ROW_H, items.len())?;
+            Some((i, Rect { x: r.x, y: r.y + i as i32 * ROW_H - sy, w: r.w, h: ROW_H }))
+        });
         self.surf.fill(r.x, r.y, r.w, r.h, surface());
         let first = (sy / ROW_H).max(0) as usize;
         for (i, it) in items.iter().enumerate().skip(first) {
@@ -3396,7 +3976,8 @@ impl Ui {
             let y1 = (y + ROW_H).min(r.y + r.h);
             self.surf.clip(r.x, y0, r.w, y1 - y0);
             let is_sel = *selected == Some(i);
-            let hot = !is_sel && hover && !on_bar && self.mouse.1 >= y && self.mouse.1 < y + ROW_H;
+            let target = lit == Some(i);
+            let hot = !is_sel && (target || hover && !on_bar && self.mouse.1 >= y && self.mouse.1 < y + ROW_H);
             let on_sel = is_sel && self.focused; // selected in the active window
             if is_sel {
                 self.surf.fill(r.x, y, r.w, ROW_H, if on_sel { accent() } else { line() });
@@ -3425,6 +4006,10 @@ impl Ui {
             let shown = fit_text(Font::Body, &it.text, room);
             self.surf.clip(tx, y0, room, y1 - y0);
             self.surf.text(Font::Body, tx, y + (ROW_H - font_height(Font::Body)) / 2, &shown, if on_sel { on_accent() } else { fg() });
+            if target {
+                self.surf.clip(r.x, y0, r.w, y1 - y0);
+                self.light(Rect { x: r.x, y, w: r.w, h: ROW_H });
+            }
         }
         self.surf.clip_reset();
         self.sb_draw(id, &r, sy, max_scroll, total);
@@ -3517,6 +4102,14 @@ impl Ui {
             let ink = if on_sel { on_accent() } else { fg() };
             self.marked_text(Font::Bold, r.x + CELL_PAD, ty, &fit_text(Font::Bold, title, room), mark, ink);
             self.marked_text(Font::Small, r.x + CELL_PAD, ty + font_height(Font::Bold), &fit_text(Font::Small, second, room), mark, dim);
+        }
+        // the line under each row, after every row's fill
+        self.surf.clip(r.x, r.y, r.w, r.h);
+        for i in (sy / row_h).max(0) as usize..rows.len() {
+            let y = r.y + i as i32 * row_h - sy;
+            if y >= r.y + r.h {
+                break;
+            }
             self.surf.fill(r.x, y + row_h - BORDER, r.w, BORDER, line());
         }
         self.surf.clip_reset();
@@ -3703,7 +4296,7 @@ impl Ui {
         let id = self.id();
         self.focusable(id);
         let w = self.width_available();
-        let font = Font::Body;
+        let font = if ed.small { Font::Small } else { Font::Body };
         let lh = font_height(font);
         let h = if height == FILL { self.height_available().max(2 * lh) } else { height };
         let outer = self.place(w, h);
@@ -3743,15 +4336,15 @@ impl Ui {
         let view_h = r.h;
         // the rows on screen: with wrapping a table made from the text, otherwise its lines, as indexed
         let cols = if ed.wrap && !masked { (view_w / char_width(font).max(1)).max(1) as usize } else { 0 };
-        let wrapped = |text: &str| (cols > 0).then(|| editor::layout_rows(text, cols));
-        let mut rows = wrapped(&ed.text);
+        let wrapped = |ed: &mut Editor| (cols > 0).then(|| ed.wrapped_rows(cols));
+        let mut rows = wrapped(ed);
         let total_h = top + row_count(&rows, ed) as i32 * lh + SP2;
         let max_scroll = (total_h - view_h).max(0);
         let (nsy, on_bar) = self.sb_input(id, &inner, ed.scroll_y, max_scroll, total_h);
         ed.scroll_y = nsy;
         let hover = self.hovered(&outer);
         // mouse: position -> byte offset
-        let pos_at = |ed: &Editor, rows: &Option<Vec<(usize, usize)>>, mx: i32, my: i32| -> usize {
+        let pos_at = |ed: &Editor, rows: &Option<alloc::rc::Rc<Vec<(usize, usize)>>>, mx: i32, my: i32| -> usize {
             let li = (((my - r.y - top + ed.scroll_y) / lh).max(0) as usize).min(row_count(rows, ed) - 1);
             let (a, e) = row(rows, ed, li);
             let x = mx - text_x + ed.scroll_x;
@@ -3764,32 +4357,30 @@ impl Ui {
             // past the end of a wrapped row is the start of the next one: stay on the row clicked
             if p == e && e > a && li + 1 < row_count(rows, ed) && row(rows, ed, li + 1).0 == e { editor::prev_char(&ed.text, e) } else { p }
         };
-        // context menu: Undo, Redo, Cut, Copy, Paste, Select All. A right click opens it and leaves the
+        // context menu: Undo, Redo, Cut, Copy, Paste, Select all. A right click opens it and leaves the
         // caret and the selection where they are.
-        const AREA_UNDO: usize = 0;
-        const AREA_REDO: usize = 1;
-        const AREA_CUT: usize = 3;
-        const AREA_COPY: usize = 4;
-        const AREA_PASTE: usize = 5;
-        const AREA_ALL: usize = 7;
+        // the items of the context menu, in order
+        const AREA_MENU: [Option<EditCommand>; 8] = [
+            Some(EditCommand::Undo),
+            Some(EditCommand::Redo),
+            None,
+            Some(EditCommand::Cut),
+            Some(EditCommand::Copy),
+            Some(EditCommand::Paste),
+            None,
+            Some(EditCommand::SelectAll),
+        ];
         self.text_menu_seen(id);
-        if let Some(choice) = self.text_menu_take(id) {
+        let chosen = self.text_menu_take(id).and_then(|i| AREA_MENU.get(i).copied().flatten());
+        let sent = if self.edit_waits(id) { self.edit_take(id, ed.edit_state(sys::clipboard_has_text())) } else { None };
+        if let Some(command) = chosen.or(sent) {
             let before = ed.text.len();
-            match choice {
-                AREA_UNDO => changed |= ed.undo(),
-                AREA_REDO => changed |= ed.redo(),
-                AREA_CUT => ed.cut(),
-                AREA_COPY => {
-                    ed.copy();
-                }
-                AREA_PASTE => ed.paste(),
-                AREA_ALL => ed.select_all(),
-                _ => {}
-            }
+            changed |= ed.edit(command);
             changed |= ed.text.len() != before;
             if changed {
                 ed.hist.sync_lines(&ed.text);
-                rows = wrapped(&ed.text);
+                drop(rows.take()); // the rows are then changed in place
+                rows = wrapped(ed);
             }
             ed.cursor.clamp(&ed.text);
             self.focus = id;
@@ -3797,53 +4388,93 @@ impl Ui {
         if hover && self.right_pressed && !on_bar {
             self.focus = id;
             self.consumed = true;
-            let has_sel = ed.has_selection();
+            let can = ed.edit_state(sys::clipboard_has_text());
             let mark = |on: bool, s: &str| -> String { alloc::format!("{}{}", if on { "" } else { "!" }, s) };
             let items = alloc::vec![
-                mark(ed.can_undo(), "Undo\tCtrl+Z"),
-                mark(ed.can_redo(), "Redo\tCtrl+Y"),
+                mark(can.undo, "Undo\tCtrl+Z"),
+                mark(can.redo, "Redo\tCtrl+Shift+Z"),
                 String::from("-"),
-                mark(has_sel && !masked, "Cut\tCtrl+X"),
-                mark(has_sel && !masked, "Copy\tCtrl+C"),
-                mark(sys::clipboard_text().is_some(), "Paste\tCtrl+V"),
+                mark(can.cut, "Cut\tCtrl+X"),
+                mark(can.copy, "Copy\tCtrl+C"),
+                mark(can.paste, "Paste\tCtrl+V"),
                 String::from("-"),
-                mark(!ed.text.is_empty(), "Select All\tCtrl+A"),
+                mark(can.select_all, "Select all\tCtrl+A"),
             ];
             self.text_menu_open(id, items);
         }
+        // the I-beam over the text, also while a selection is dragged past its edge
+        if !on_bar && (hover || (self.active == id && self.mouse_down)) {
+            self.shape = crate::win::Pointer::Text;
+        }
+        // a secret or plain text area keeps to one caret; one that allows more has its own mouse rules
+        let multi = ed.carets_allowed() && !masked;
+        let spot = |ed: &Editor, rows: &Option<alloc::rc::Rc<Vec<(usize, usize)>>>, (mx, my): (i32, i32)| textmouse::Spot {
+            pos: pos_at(ed, rows, mx, my),
+            row: (((my - r.y - top + ed.scroll_y) / lh).max(0) as usize).min(row_count(rows, ed) - 1),
+            col: ((mx - text_x + ed.scroll_x + adv / 2) / adv.max(1)).max(0) as usize,
+            gutter: gutter > 0 && mx < r.x + gutter,
+        };
         if hover && self.pressed && !on_bar {
             self.focus = id;
             self.active = id;
             self.consumed = true;
             let p = pos_at(ed, &rows, self.mouse.0, self.mouse.1);
-            ed.hist.seal();
-            if self.double {
+            ed.columns.forget();
+            if multi {
+                let at = spot(ed, &rows, self.mouse);
+                self.text_press(id, ed, &at);
+            } else if self.double || self.triple {
+                ed.hist.seal();
                 self.word_selected = true;
                 // a word's ends would show where the spaces are: masked, the line is selected
-                let (a, e) = if masked { row(&rows, ed, row_of(&rows, ed, p)) } else { editor::word_at(&ed.text, p) };
+                let (a, e) = if masked || self.triple { row(&rows, ed, row_of(&rows, ed, p)) } else { editor::word_at(&ed.text, p) };
                 ed.cursor = Cursor { pos: e, anchor: Some(a) };
             } else if self.press_mods & MOD_SHIFT != 0 {
+                ed.hist.seal();
+                self.word_selected = false;
                 ed.cursor.go(p, true);
             } else {
+                ed.hist.seal();
+                self.word_selected = false;
                 ed.cursor = Cursor { pos: p, anchor: Some(p) };
             }
-            ed.want_x = width_of(&ed.text[row(&rows, ed, row_of(&rows, ed, p)).0..p]);
-        } else if self.active == id && self.mouse_down && !on_bar && !self.word_selected {
+            ed.want_x = width_of(&ed.text[row(&rows, ed, row_of(&rows, ed, ed.cursor.pos)).0..ed.cursor.pos]);
+        } else if multi {
+            if self.text_drag.is_some() {
+                let at = spot(ed, &rows, self.mouse);
+                if self.text_dragging(id, ed, &at, &inner, lh, |ed, i| row(&rows, ed, i)) {
+                    changed = true;
+                    ed.dirty = true;
+                    ed.hist.sync_lines(&ed.text);
+                    drop(rows.take()); // the rows are then changed in place
+                    rows = wrapped(ed);
+                }
+            }
+        } else if self.active == id && self.mouse_down && self.dragged && !on_bar && !self.word_selected {
             ed.cursor.pos = pos_at(ed, &rows, self.mouse.0, self.mouse.1);
             ed.reveal = true;
         }
         if hover && self.scroll != 0 {
-            ed.scroll_y -= self.take_wheel(max_scroll) * lh * 3;
+            let fast = if multi && self.scroll_mods & MOD_ALT != 0 { 5 } else { 1 };
+            ed.scroll_y -= self.take_wheel(max_scroll) * lh * 3 * fast;
         }
         let focused = self.focus == id;
         if focused {
             self.text_mode = if masked { 2 } else { 1 };
             self.tab.keep_tab(id); // Tab indents here; Shift+Tab and Ctrl+Tab leave the text area
+            if multi && ed.has_selection() {
+                self.tab.keep_shift_tab(id); // Shift+Tab unindents a selection
+            }
             let before = ed.cursor.pos;
             let opts = ed.opts();
             let more = core::mem::take(&mut self.more_chars);
-            for c in self.ch.iter().chain(more.iter()).filter_map(|c| char::from_u32(*c)) {
-                changed |= editor::type_char(&mut ed.text, &mut ed.cursor, &mut ed.hist, c, opts) == Outcome::Changed;
+            for c in self.ch.iter().chain(more.iter()).filter_map(|c| char::from_u32(*c)).filter(|_| !ed.read_only) {
+                changed |= if ed.extra.is_empty() {
+                    editor::type_char(&mut ed.text, &mut ed.cursor, &mut ed.hist, c, opts) == Outcome::Changed
+                } else {
+                    let mut utf8 = [0u8; 4];
+                    !c.is_control() && editor::multi::type_all(&mut ed.text, &mut ed.cursor, &mut ed.extra, &mut ed.hist, c.encode_utf8(&mut utf8))
+                };
             }
             self.more_chars = more;
             if ed.is_secret() {
@@ -3854,7 +4485,7 @@ impl Ui {
             }
             let mut vertical = false;
             if let Some(k) = self.widget_key() {
-                match editor::handle_key(&mut ed.text, &mut ed.cursor, &mut ed.hist, k, opts, &mut SystemClipboard) {
+                match self.area_key(ed, k, opts) {
                     Outcome::Changed => changed = true,
                     // Up, Down and the page keys depend on the pixel layout, so they are handled here
                     Outcome::Ignored if k.mods & (MOD_CTRL | MOD_ALT) == 0 && matches!(k.code, key::UP | key::DOWN | key::PGUP | key::PGDN) => {
@@ -3868,22 +4499,40 @@ impl Ui {
                         };
                         let want = ed.want_x;
                         ed.hist.seal();
-                        if masked {
-                            textmodel::vertical_by_chars(&ed.text, &mut ed.cursor, n, (want / adv) as usize, k.mods & MOD_SHIFT != 0);
-                        } else if ed.wrap {
-                            let col = ((want + char_width(font) / 2) / char_width(font).max(1)).max(0) as usize;
-                            editor::move_rows(&ed.text, rows.as_deref().unwrap_or(&[]), &mut ed.cursor, n, col, k.mods & MOD_SHIFT != 0);
-                        } else {
-                            editor::vertical(&ed.text, &mut ed.cursor, n, want, font, k.mods & MOD_SHIFT != 0);
+                        let select = k.mods & MOD_SHIFT != 0;
+                        let go = |text: &str, c: &mut Cursor, want: i32| {
+                            if masked {
+                                textmodel::vertical_by_chars(text, c, n, (want / adv) as usize, select);
+                            } else if ed.wrap {
+                                let col = ((want + char_width(font) / 2) / char_width(font).max(1)).max(0) as usize;
+                                editor::move_rows(text, rows.as_ref().map_or(&[][..], |r| r), c, n, col, select);
+                            } else {
+                                editor::vertical(text, c, n, want, font, select);
+                            }
+                        };
+                        go(&ed.text, &mut ed.cursor, want);
+                        if !ed.extra.is_empty() {
+                            // each in the column it wants, as the primary caret is
+                            let mut extra = core::mem::take(&mut ed.extra);
+                            let mut columns = core::mem::take(&mut ed.columns);
+                            let column_of = |pos| width_of(&ed.text[row(&rows, ed, row_of(&rows, ed, pos)).0..pos]);
+                            columns.vertical(&mut extra, column_of, |c, want| go(&ed.text, c, want));
+                            (ed.extra, ed.columns) = (extra, columns);
+                            editor::multi::merge(&mut ed.cursor, &mut ed.extra);
                         }
                     }
                     _ => {}
                 }
             }
+            // anything but a move up or down forgets the columns of the extra carets
+            if !vertical && (changed || self.ch.is_some() || self.widget_key().is_some()) {
+                ed.columns.forget();
+            }
             if changed {
                 ed.dirty = true;
                 ed.hist.sync_lines(&ed.text);
-                rows = wrapped(&ed.text);
+                drop(rows.take()); // the rows are then changed in place
+                rows = wrapped(ed);
             }
             if changed || ed.cursor.pos != before {
                 ed.reveal = true;
@@ -3896,10 +4545,14 @@ impl Ui {
         // the text may also have been changed by the app (undo, paste, replace) since the last frame
         ed.cursor.clamp(&ed.text);
         ed.hist.sync_lines(&ed.text);
-        rows = wrapped(&ed.text);
+        drop(rows.take()); // the rows are then changed in place
+        rows = wrapped(ed);
         let total_h = top + row_count(&rows, ed) as i32 * lh + SP2;
         let max_scroll = (total_h - view_h).max(0);
         let cur_line = row_of(&rows, ed, ed.cursor.pos) as i32;
+        // colors: the states of the lines up to the last one in view now, the rest a slice at a time
+        let last_row = (((ed.scroll_y + view_h) / lh).max(0) as usize).min(row_count(&rows, ed).saturating_sub(1));
+        let pair = self.follow_syntax(ed, row(&rows, ed, last_row).1, focused && !masked);
         let cur_a = row(&rows, ed, cur_line as usize).0;
         let cur_x = width_of(&ed.text[cur_a..ed.cursor.pos]);
         if ed.reveal {
@@ -3929,7 +4582,28 @@ impl Ui {
         self.surf.clip(inner.x, inner.y, inner.w, inner.h);
         let first = ((ed.scroll_y - top) / lh).max(0) as usize;
         let sel = ed.cursor.selection();
-        let marks = ed.mark.as_deref().map_or_else(Vec::new, |m| editor::find_all_ignore_case(&ed.text, m));
+        // every selection and caret, in the order of the text (merged, so they do not overlap)
+        let mut sels: Vec<(usize, usize)> = ed.extra.iter().chain([&ed.cursor]).filter_map(Cursor::selection).collect();
+        sels.sort_unstable();
+        let mut carets: Vec<usize> = ed.extra.iter().map(|c| c.pos).collect();
+        carets.sort_unstable();
+        let line_color = theme::line();
+        let drop_at = self.dragging_text(id).then(|| pos_at(ed, &rows, self.mouse.0, self.mouse.1));
+        // only what is in view is searched: a short word can stand millions of times in a large text
+        let marks = ed.mark.as_deref().map_or_else(Vec::new, |m| {
+            let last = row_count(&rows, ed) - 1;
+            // a match may begin a little above the first row in view
+            let mut from = row(&rows, ed, first.min(last)).0.saturating_sub(4 * m.len());
+            while !ed.text.is_char_boundary(from) {
+                from -= 1;
+            }
+            let to = row(&rows, ed, (first + (r.h / lh) as usize + 2).min(last)).1.max(from);
+            let found = editor::find_all_ignore_case(&ed.text[from..to], m).into_iter().map(|(a, b)| (a + from, b + from));
+            let whole = |a: usize, b: usize| {
+                !ed.text[..a].chars().next_back().is_some_and(textmodel::is_word) && !ed.text[b..].chars().next().is_some_and(textmodel::is_word)
+            };
+            found.filter(|&(a, b)| (!ed.mark_case || &ed.text[a..b] == m) && (!ed.mark_whole || whole(a, b))).collect()
+        });
         // the end of the first line, for a note whose title is bold (the faces have one advance)
         let bold_to = if ed.bold_first { ed.text.find('\n').unwrap_or(ed.text.len()) } else { 0 };
         for i in first..row_count(&rows, ed) {
@@ -3939,7 +4613,7 @@ impl Ui {
                 break;
             }
             let is_cur = i as i32 == cur_line;
-            if is_cur && focused && sel.is_none() && ed.paper.is_none() {
+            if is_cur && ed.lit_line.unwrap_or(focused && sel.is_none() && ed.paper.is_none()) {
                 self.surf.fill(r.x, y, r.w, lh, hover_bg());
             }
             if gutter > 0 {
@@ -3951,19 +4625,19 @@ impl Ui {
             }
             self.surf.clip(r.x + gutter, inner.y, r.w - gutter - SCROLL_W, inner.h);
             let line = &ed.text[a..e];
-            let mut sel_x: Option<(i32, i32)> = None;
-            if let Some((sa, sb)) = sel {
-                if sb > a && sa <= e {
-                    let s0 = sa.max(a) - a;
-                    let s1 = sb.min(e) - a;
-                    let x0 = width_of(&line[..s0]);
-                    let mut x1 = width_of(&line[..s1]);
+            let sel_x: Vec<(i32, i32)> = sels[sels.partition_point(|s| s.1 < a)..]
+                .iter()
+                .take_while(|s| s.0 <= e)
+                .filter(|s| s.1 > a)
+                .map(|&(sa, sb)| {
+                    let x0 = width_of(&line[..sa.max(a) - a]);
+                    let mut x1 = width_of(&line[..sb.min(e) - a]);
                     if sb > e && ed.text[e..].starts_with('\n') {
                         x1 += SP3; // the line break is selected too
                     }
-                    sel_x = Some((text_x + x0 - ed.scroll_x, x1 - x0));
-                }
-            }
+                    (text_x + x0 - ed.scroll_x, x1 - x0)
+                })
+                .collect();
             // the visible part of the line (a very long line is not drawn whole)
             let stars;
             let (part, part_x) = if masked {
@@ -3982,16 +4656,36 @@ impl Ui {
                 (&rest[..s1], text_x + x0 - ed.scroll_x)
             };
             let face = if ed.bold_first && a <= bold_to { Font::Bold } else { font };
-            self.surf.text(face, part_x, y, part, ink);
-            for &(ma, mb) in marks.iter().filter(|m| m.1 > a && m.0 < e) {
-                // found words: yellow behind dark text, the same in both themes
+            // the part of this line that a match covers: (first byte, after the last, x, width)
+            let spot = |&(ma, mb): &(usize, usize)| {
                 let (s0, s1) = (ma.max(a) - a, mb.min(e) - a);
                 let x0 = text_x + text_width(font, &line[..s0]) - ed.scroll_x;
                 let x1 = text_x + text_width(font, &line[..s1]) - ed.scroll_x;
-                self.surf.fill(x0, y, x1 - x0, lh, yellow());
+                (s0, s1, x0, x1 - x0)
+            };
+            let in_line = marks.iter().filter(|m| m.1 > a && m.0 < e);
+            for (_, _, x0, w) in in_line.clone().filter(|_| ed.mark_quiet).map(spot) {
+                self.surf.fill(x0, y, w, lh, line_color);
+            }
+            // (where `part` starts in the line)
+            let from = if masked { 0 } else { part.as_ptr() as usize - line.as_ptr() as usize };
+            if masked || !self.draw_colored(ed, (a + from, part), part_x, y, ink) {
+                self.surf.text(face, part_x, y, part, ink);
+            }
+            if let Some(pair) = pair {
+                for at in pair {
+                    if at >= a && at < e {
+                        let x = text_x + width_of(&line[..at - a]) - ed.scroll_x;
+                        self.surf.border(x, y + 1, adv, lh - 2, RADIUS_NONE, BORDER, text2());
+                    }
+                }
+            }
+            for (s0, s1, x0, w) in in_line.filter(|_| !ed.mark_quiet).map(spot) {
+                // found words: yellow behind dark text, the same in both themes
+                self.surf.fill(x0, y, w, lh, yellow());
                 self.surf.text(face, x0, y, &line[s0..s1], on_accent());
             }
-            if let Some((sx0, sw)) = sel_x {
+            for (sx0, sw) in sel_x {
                 // selected text: a solid accent fill with the text drawn again in the on-accent color
                 let a0 = sx0.max(r.x + gutter);
                 let a1 = (sx0 + sw).min(r.x + r.w - SCROLL_W);
@@ -4001,6 +4695,17 @@ impl Ui {
                     self.surf.text(face, part_x, y, part, on_accent());
                     self.surf.clip(r.x + gutter, inner.y, r.w - gutter - SCROLL_W, inner.h);
                 }
+            }
+            // the other carets, which blink with the primary one, and (steady) where dragged text would land
+            let next = if i + 1 < row_count(&rows, ed) { row(&rows, ed, i + 1).0 } else { ed.text.len() + 1 };
+            let here = carets[carets.partition_point(|&p| p < a)..].iter().take_while(|&&p| p < next);
+            for &p in here.filter(|_| focused) {
+                let x = text_x + width_of(&line[..p.min(e) - a]) - ed.scroll_x;
+                self.draw_caret(x, y + BORDER, EDITOR_CARET_W, lh - 2 * BORDER, ink);
+            }
+            if let Some(p) = drop_at.filter(|&p| p >= a && p < next && self.focused) {
+                let x = text_x + width_of(&line[..p.min(e) - a]) - ed.scroll_x;
+                self.surf.fill(x, y + BORDER, EDITOR_CARET_W, lh - 2 * BORDER, ink);
             }
             // a sticky (a view on paper) sleeps while its window has no focus: no caret may stay behind
             if is_cur && focused && (ed.paper.is_none() || self.focused) {
@@ -4012,6 +4717,10 @@ impl Ui {
         self.sb_draw(id, &inner, ed.scroll_y, max_scroll, total_h);
         if b > 0 {
             self.surf.border(outer.x, outer.y, outer.w, outer.h, radius, BORDER, if focused && self.focused { accent_line() } else { line() });
+        }
+        if self.focus == id && self.edit_wanted() {
+            let can = ed.edit_state(sys::clipboard_has_text());
+            self.edit_record(id, can);
         }
         changed
     }
@@ -4046,6 +4755,7 @@ impl Ui {
         match self.sheet_deaf_until {
             Some(until) if (until.wrapping_sub(sys::now_ms()) as i32) > 0 => {
                 (self.pressed, self.released, self.double, self.right_pressed, self.ch, self.key) = (false, false, false, false, None, None);
+                self.middle_click = None;
                 self.active = 0;
             }
             _ => self.sheet_deaf_until = None,
@@ -4063,7 +4773,9 @@ impl Ui {
         self.row_h(r.h, |ui| {
             for (i, b) in buttons.iter().enumerate() {
                 let last = i == buttons.len() - 1;
-                let style = if !last { Style::Normal } else if danger { Style::Danger } else { Style::Primary };
+                // a lone Cancel (a dialog that only waits, as for a passkey) is no default button
+                let lone_cancel = buttons.len() == 1 && *b == "Cancel";
+                let style = if !last || lone_cancel { Style::Normal } else if danger { Style::Danger } else { Style::Primary };
                 // Enter never presses the red button, also with the ring on it: it cancels (Space presses it)
                 let enter = matches!(ui.key, Some(k) if k.code == key::ENTER);
                 if ui.button_styled(b, style, true) {
@@ -4152,14 +4864,17 @@ impl Ui {
 
     /// A dialog with widgets of the caller's own, `width` pixels wide (`theme::FORM_W` for one with fields): a title bar named `window` over the bold
     /// question (`title`), `body_h` pixels that `body` lays out (rows of 24 px, 4 px apart), then the buttons
-    /// right-aligned with the confirming one rightmost. Returns the button pressed; Esc and the red dot press
-    /// the first. Call it last in every frame in which it is open.
+    /// right-aligned with the confirming one rightmost. Returns the button pressed; Esc and the close dot press
+    /// the first. Call it last in every frame in which it is open. With `body_h` 0 it is a question with
+    /// buttons only, which stand in a bar of their own. The window behind is not veiled: it only takes no input.
     pub fn form_dialog(&mut self, window: &str, title: &str, width: i32, body_h: i32, buttons: &[&str], danger: bool, body: impl FnOnce(&mut Ui)) -> Option<usize> {
         self.modal_begin(modal_key(title));
-        self.surf.fill(0, 0, self.w, self.h, scrim());
+        let question = body_h == 0;
         let w = width.min(self.w - 2 * DIALOG_PAD);
         let head = ROW_H;                                   // the question and the space under it
-        let h = FORM_BAR_H + DIALOG_PAD + head + body_h + FORM_FOOT + CTRL_H + DIALOG_PAD + BORDER;
+        // under the content: a gap and the buttons; a question has a line and a bar of `TOOLBAR_H` instead
+        let foot = if question { BORDER + TOOLBAR_H } else { FORM_FOOT + CTRL_H + DIALOG_PAD };
+        let h = FORM_BAR_H + DIALOG_PAD + head + body_h + foot + BORDER;
         let (x, y) = ((self.w - w) / 2, ((self.h - h) / 2).max(0));
         // every fill stays inside the rounded frame
         self.surf.rrect(x, y, w, h, WIN_RADIUS, bar_bg());
@@ -4168,7 +4883,7 @@ impl Ui {
         self.surf.fill(x, y + FORM_BAR_H - BORDER, w, BORDER, line());
         let dot = Rect { x: x + FORM_DOT_X, y: y + (FORM_BAR_H - FORM_DOT) / 2, w: FORM_DOT, h: FORM_DOT };
         // it cannot be resized or maximized: the third button is grey, as on a window that cannot
-        for (i, color) in [red(), yellow(), line()].into_iter().enumerate() {
+        for (i, color) in [WIN_CLOSE, WIN_MIN, line()].into_iter().enumerate() {
             self.surf.rrect(dot.x + i as i32 * FORM_DOT_STEP, dot.y, FORM_DOT, FORM_DOT, FORM_DOT / 2, color);
         }
         let tw = text_width(FONT_BAR, window);
@@ -4176,7 +4891,9 @@ impl Ui {
         self.surf.border(x, y, w, h, WIN_RADIUS, BORDER, accent_line());
         self.surf.text(Font::Bold, x + DIALOG_PAD + BORDER, y + FORM_BAR_H + DIALOG_PAD + (CTRL_H - font_height(Font::Bold)) / 2,
             &fit_text(Font::Bold, title, w - 2 * DIALOG_PAD), fg());
-        self.focus_trap(true);
+        // a dialog with content starts on its first field; a question with buttons only, like `dialog`, on the
+        // confirming button, or on the first one when that destroys something
+        self.focus_trap(danger || body_h > 0);
         let shut = self.pressed && self.hovered(&dot);
         let mut pressed = if (shut || self.tab.cancels(self.key)) && !buttons.is_empty() { Some(0) } else { None };
         let saved = (self.cx, self.cy, self.x0, self.x1, self.row.take(), self.gap);
@@ -4186,21 +4903,30 @@ impl Ui {
         self.cy = y + FORM_BAR_H + DIALOG_PAD + head;
         self.gap = SP2;
         body(self);
+        let buttons_y = if question {
+            let bar = y + h - BORDER - TOOLBAR_H;
+            self.surf.fill(x + BORDER, bar - BORDER, w - 2 * BORDER, BORDER, line());
+            bar + (TOOLBAR_H - CTRL_H) / 2
+        } else {
+            y + h - BORDER - DIALOG_PAD - CTRL_H
+        };
         let bw: i32 = buttons.iter().map(|b| text_width(Font::Small, b) + 2 * (BTN_PAD + BORDER) + ROW_GAP).sum::<i32>() - ROW_GAP;
         self.row = None;
         if let Some(note) = self.form_note.take() {
             // on the buttons' line, from the left edge of the content
-            let ny = y + h - BORDER - DIALOG_PAD - CTRL_H + (CTRL_H - font_height(Font::Small)) / 2;
+            let ny = buttons_y + (CTRL_H - font_height(Font::Small)) / 2;
             let room = w - 2 * (DIALOG_PAD + BORDER) - bw - ROW_GAP;
             self.surf.text(Font::Small, x + DIALOG_PAD + BORDER, ny, &fit_text(Font::Small, &note, room), text_red());
         }
         self.cx = x + w - DIALOG_PAD - BORDER - bw;
-        self.cy = y + h - BORDER - DIALOG_PAD - CTRL_H;
+        self.cy = buttons_y;
         self.x1 = x + w;
         self.row_h(CTRL_H, |ui| {
             for (i, b) in buttons.iter().enumerate() {
                 let last = i == buttons.len() - 1;
-                let style = if !last { Style::Normal } else if danger { Style::Danger } else { Style::Primary };
+                // a lone Cancel (a dialog that only waits, as for a passkey) is no default button
+                let lone_cancel = buttons.len() == 1 && *b == "Cancel";
+                let style = if !last || lone_cancel { Style::Normal } else if danger { Style::Danger } else { Style::Primary };
                 // Enter never presses the red button, also with the ring on it: it cancels (Space presses it)
                 let enter = matches!(ui.key, Some(k) if k.code == key::ENTER);
                 if ui.button_styled(b, style, true) {
@@ -4218,11 +4944,10 @@ impl Ui {
         pressed
     }
 
-    /// Draw the veil over the window and, centred on it, the box of a sheet with room for the bold
+    /// Draw, centred on the window, the box of a sheet with room for the bold
     /// question, `lines` body lines, `extra` pixels of content and the button row. Returns the box's
     /// (x, y, width) and the width inside its padding.
     fn sheet(&mut self, lines: i32, extra: i32) -> (i32, i32, i32, i32) {
-        self.surf.fill(0, 0, self.w, self.h, scrim());
         let w = DIALOG_W.min(self.w - 2 * PAD_X).max(2 * DIALOG_PAD);
         let h = DIALOG_PAD + font_height(Font::Bold) + lines * font_height(Font::Body) + GAP + extra + CTRL_H + DIALOG_PAD;
         let (x, y) = ((self.w - w) / 2, ((self.h - h) / 2).max(0));
@@ -4278,7 +5003,15 @@ impl Ui {
     ///
     /// SDK: stable (controls)
     pub fn popup_menu(&mut self, x: i32, y: i32, items: &[&str]) -> Option<Option<usize>> {
-        self.popup_menu_at(x, y, 0, &mut no_cells, items).map(item_only)
+        self.popup_menu_at(x, y, false, 0, &mut no_cells, items).map(item_only)
+    }
+
+    /// [`popup_menu`](Ui::popup_menu) that stands on `bottom` and grows upwards, for a control at the bottom of
+    /// the window (a choice in the status bar): the pointer that opened it is then not over an item.
+    ///
+    /// SDK: hidden
+    pub fn popup_menu_above(&mut self, x: i32, bottom: i32, items: &[&str]) -> Option<Option<usize>> {
+        self.popup_menu_at(x, bottom, true, 0, &mut no_cells, items).map(item_only)
     }
 
     /// [`popup_menu`](Ui::popup_menu) with one row of `cells` small pictures to click above the items. `draw`
@@ -4288,10 +5021,11 @@ impl Ui {
     ///
     /// SDK: hidden
     pub fn popup_menu_row(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str]) -> Option<Option<MenuChoice>> {
-        self.popup_menu_at(x, y, cells, draw, items)
+        self.popup_menu_at(x, y, false, cells, draw, items)
     }
 
-    fn popup_menu_at(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str]) -> Option<Option<MenuChoice>> {
+    #[allow(clippy::too_many_arguments)]
+    fn popup_menu_at(&mut self, x: i32, y: i32, above: bool, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str]) -> Option<Option<MenuChoice>> {
         // a window that lost the focus keeps no menu open: a click elsewhere never reaches it
         if !self.focused {
             self.request_frame(); // what showed the menu as open is drawn again
@@ -4303,7 +5037,7 @@ impl Ui {
         }
         self.focus_trap(false);
         let (pick, dismiss, esc) = (self.pressed || self.released, self.pressed || self.right_pressed, self.tab.cancels(self.key));
-        let result = self.menu_box(x, y, cells, draw, items, pick, dismiss, esc);
+        let result = self.menu_box(x, y, above, cells, draw, items, pick, dismiss, esc);
         self.consumed = true;
         result
     }
@@ -4316,7 +5050,7 @@ impl Ui {
     /// keys filled with the accent; a disabled item in the disabled color; a separator is a LINE with SP2 above
     /// and below. An item that starts with '>' has a submenu: the items that follow it and start with '.'.
     #[allow(clippy::too_many_arguments)]
-    fn menu_box(&mut self, x: i32, y: i32, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str], pick: bool, dismiss: bool, esc: bool) -> Option<Option<MenuChoice>> {
+    fn menu_box(&mut self, x: i32, y: i32, above: bool, cells: usize, draw: &mut dyn FnMut(&mut Surface, usize, Rect, Color), items: &[&str], pick: bool, dismiss: bool, esc: bool) -> Option<Option<MenuChoice>> {
         let top: Vec<usize> = (0..items.len()).filter(|&i| !items[i].starts_with('.')).collect();
         let children = |p: usize| -> Vec<usize> { (p + 1..items.len()).take_while(|&i| items[i].starts_with('.')).collect() };
         let selectable = |i: usize| !items[i].trim_start_matches('.').starts_with(&['-', '#', '!'][..]);
@@ -4370,7 +5104,7 @@ impl Ui {
         // ---- the menu, then its submenu over it ----
         let moved = self.mouse != self.menu.mouse;
         self.menu.mouse = self.mouse;
-        let (area, rows) = self.menu_level(x, y, None, cells, items, &top);
+        let (area, rows) = self.menu_level(x, y, above, None, cells, items, &top);
         // the row of cells, whose room `menu_level` left free; the submenu goes over it
         let (row_x, row_y) = (area.x + BORDER + CELL_PAD, area.y + BORDER + MENU_PAD_Y);
         for i in 0..cells {
@@ -4384,7 +5118,7 @@ impl Ui {
             draw(&mut self.surf, i, cell, fill);
         }
         let sub = self.menu.sub.and_then(|p| rows.iter().find(|r| r.0 == p).map(|r| (p, r.1)));
-        let sub = sub.map(|(p, row_y)| self.menu_level(area.x + area.w - BORDER, row_y - BORDER - MENU_PAD_Y, Some(area), 0, items, &children(p)));
+        let sub = sub.map(|(p, row_y)| self.menu_level(area.x + area.w - BORDER, row_y - BORDER - MENU_PAD_Y, false, Some(area), 0, items, &children(p)));
         let hit = |ui: &Ui, rows: &[(usize, i32)], a: &Rect| rows.iter().find(|r| ui.hovered(&Rect { x: a.x + BORDER, y: r.1, w: a.w - 2 * BORDER, h: MENU_ROW_H })).map(|r| r.0);
         let over_sub = sub.as_ref().and_then(|(a, rows)| hit(self, rows, a));
         let over_top = if sub.as_ref().is_some_and(|(a, _)| self.hovered(a)) { None } else { hit(self, &rows, &area) };
@@ -4446,9 +5180,9 @@ impl Ui {
 
     /// Draw one menu: the items `shown` (indices into `items`). `beside` is the menu a submenu opens from: it
     /// then stands at its right edge, at the left one when there is no room. Returns where it stands and the
-    /// top of every row that can be chosen.
+    /// top of every row that can be chosen. With `above`, `y` is where the menu ends.
     #[allow(clippy::too_many_arguments)]
-    fn menu_level(&mut self, x: i32, y: i32, beside: Option<Rect>, cells: usize, items: &[&str], shown: &[usize]) -> (Rect, Vec<(usize, i32)>) {
+    fn menu_level(&mut self, x: i32, y: i32, above: bool, beside: Option<Rect>, cells: usize, items: &[&str], shown: &[usize]) -> (Rect, Vec<(usize, i32)>) {
         let sep_h = 2 * SP2 + BORDER;
         let text = |i: usize| items[i].trim_start_matches('.');
         // "!Label\tShortcut" -> (enabled, label, shortcut)
@@ -4462,7 +5196,7 @@ impl Ui {
         let width = |s: &str| -> i32 {
             let (_, label, shortcut) = parts(s);
             let gap = if slot > 0 { SP3 } else { SP6 };
-            let sw = if shortcut.is_empty() { 0 } else { text_width(Font::Small, &shortcut) + gap };
+            let sw = if shortcut.is_empty() { 0 } else { keys_width(&shortcut) + gap };
             let lead = if s.starts_with('#') { 0 } else { slot };
             let arrow = if s.starts_with('>') { ICON + SP3 } else { 0 };
             lead + text_width(Font::Body, &label) + sw + arrow + 2 * CELL_PAD
@@ -4477,10 +5211,9 @@ impl Ui {
             Some(a) if x + w > self.w => (a.x - w + BORDER).max(0),
             _ => x.min(self.w - w).max(0),
         };
-        let y = y.min(self.h - h).max(0);
+        let y = if above { y - h } else { y.min(self.h - h) }.max(0);
         let area = Rect { x, y, w, h };
         self.surf.fill(x, y, w, h, menu_bg());
-        self.surf.border(x, y, w, h, RADIUS_NONE, BORDER, line());
         let mut rows = Vec::new();
         let mut iy = y + BORDER + MENU_PAD_Y;
         let (fh, sfh) = (font_height(Font::Body), font_height(Font::Small));
@@ -4516,7 +5249,7 @@ impl Ui {
             } else {
                 (fg(), text2())
             };
-            let sw = text_width(Font::Small, &shortcut);
+            let sw = if shortcut.is_empty() { 0 } else { keys_width(&shortcut) };
             let arrow = if it.starts_with('>') { ICON + SP3 } else { 0 };
             if it.starts_with('+') {
                 draw_menu_tick(&mut self.surf, r.x + CELL_PAD, iy + (MENU_ROW_H - CHECK_SLOT) / 2 + 2 * BORDER, ink);
@@ -4526,10 +5259,17 @@ impl Ui {
             }
             self.surf.text(Font::Body, r.x + CELL_PAD + slot, iy + (MENU_ROW_H - fh) / 2, &fit_text(Font::Body, &label, r.w - 2 * CELL_PAD - slot - sw - arrow), ink);
             if !shortcut.is_empty() {
-                self.surf.text(Font::Small, r.x + r.w - CELL_PAD - sw, iy + (MENU_ROW_H - sfh) / 2, &shortcut, dim);
+                let mut kx = r.x + r.w - CELL_PAD - sw;
+                let rest = menumodel::leader_text(&shortcut);
+                if rest.is_some() {
+                    self.surf.icon12("leader", kx, iy + (MENU_ROW_H - ICON12) / 2, dim);
+                    kx += ICON12 + PAW_GAP;
+                }
+                self.surf.text(Font::Small, kx, iy + (MENU_ROW_H - sfh) / 2, rest.unwrap_or(&shortcut), dim);
             }
             iy += MENU_ROW_H;
         }
+        self.surf.border(x, y, w, h, RADIUS_NONE, BORDER, line());
         (area, rows)
     }
 
@@ -4581,7 +5321,7 @@ impl Ui {
             _ => (false, false, false),
         };
         let items: Vec<&str> = m.items.iter().map(|s| s.as_str()).collect();
-        match self.menu_box(m.x, m.y, 0, &mut no_cells, &items, pick, dismiss, esc).map(item_only) {
+        match self.menu_box(m.x, m.y, false, 0, &mut no_cells, &items, pick, dismiss, esc).map(item_only) {
             Some(choice) => {
                 if let Some(i) = choice {
                     self.text_menu_pick = Some((m.id, i));
@@ -4626,6 +5366,20 @@ pub fn fit_text(font: Font, text: &str, maxw: i32) -> String {
         out.push('\u{2026}');
     }
     out
+}
+
+/// The fewest characters of a row's note that are worth showing.
+const NOTE_MIN_CELLS: i32 = 6;
+
+/// `text` cut at its start to `maxw` pixels, with an ellipsis: for a path, whose end says the most. Nothing
+/// when not even one character fits after the ellipsis.
+pub fn fit_text_end(font: Font, text: &str, maxw: i32) -> String {
+    if text_width(font, text) <= maxw {
+        return String::from(text);
+    }
+    let room = maxw - text_width(font, "\u{2026}");
+    let start = text.char_indices().map(|(i, _)| i).find(|&i| text_width(font, &text[i..]) <= room);
+    start.map_or_else(String::new, |i| alloc::format!("\u{2026}{}", &text[i..]))
 }
 
 // The glyph drawings below are shapes on the design's icon grids (16 px tile with a 10 px glyph, 12 px
@@ -4675,17 +5429,17 @@ fn draw_tick(s: &mut Surface, x: i32, y: i32, c: Color) {
 }
 
 /// The rows of a text area: the wrapped `rows`, or the lines of the text.
-fn row_count(rows: &Option<Vec<(usize, usize)>>, ed: &Editor) -> usize {
-    rows.as_ref().map_or_else(|| ed.hist.lines().count(), Vec::len)
+fn row_count(rows: &Option<alloc::rc::Rc<Vec<(usize, usize)>>>, ed: &Editor) -> usize {
+    rows.as_ref().map_or_else(|| ed.hist.lines().count(), |r| r.len())
 }
 
 /// Start and end of row `i`, without its line break.
-fn row(rows: &Option<Vec<(usize, usize)>>, ed: &Editor, i: usize) -> (usize, usize) {
+fn row(rows: &Option<alloc::rc::Rc<Vec<(usize, usize)>>>, ed: &Editor, i: usize) -> (usize, usize) {
     rows.as_ref().map_or_else(|| ed.hist.lines().line(i), |r| r[i])
 }
 
 /// The row the byte offset `pos` is on.
-fn row_of(rows: &Option<Vec<(usize, usize)>>, ed: &Editor, pos: usize) -> usize {
+fn row_of(rows: &Option<alloc::rc::Rc<Vec<(usize, usize)>>>, ed: &Editor, pos: usize) -> usize {
     rows.as_ref().map_or_else(|| ed.hist.lines().line_of(pos), |r| editor::row_of(r, pos))
 }
 
@@ -4693,6 +5447,42 @@ fn row_of(rows: &Option<Vec<(usize, usize)>>, ed: &Editor, pos: usize) -> usize 
 fn draw_tick10(s: &mut Surface, x: i32, y: i32, c: Color) {
     s.line(x + 1, y + 4, x + 4, y + 7, 1, c);
     s.line(x + 4, y + 7, x + 8, y + 2, 1, c);
+}
+
+/// The full-color picture of a file, folder or drive (include/appicon.h); `None` for what stays a glyph, on a
+/// flat tile or on its own.
+pub(crate) fn art_name(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Folder => "item-folder",
+        Icon::File => "item-unknown",
+        Icon::Text => "item-text",
+        Icon::App | Icon::Package => "item-package",
+        Icon::System => "item-drive",
+        Icon::Picture => "item-image",
+        Icon::Archive => "item-archive",
+        Icon::Music => "item-audio",
+        Icon::Video => "item-video",
+        Icon::Code => "item-code",
+        Icon::Pdf => "item-pdf",
+        Icon::DocumentsFolder => "item-documents",
+        Icon::DownloadsFolder => "item-downloads",
+        Icon::PicturesFolder => "item-pictures",
+        Icon::MusicFolder => "item-music",
+        Icon::VideosFolder => "item-videos",
+        Icon::Bin => "trash",
+        _ => return None,
+    })
+}
+
+/// The space between the paw and the rest of a shortcut in a menu (gui/compositor.c, `PAW_GAP`).
+const PAW_GAP: i32 = 2;
+
+/// How wide the shortcut of a menu row is drawn.
+fn keys_width(shortcut: &str) -> i32 {
+    match menumodel::leader_text(shortcut) {
+        Some(rest) => ICON12 + PAW_GAP + text_width(Font::Small, rest),
+        None => text_width(Font::Small, shortcut),
+    }
 }
 
 /// The name of an icon among the design's shared icons (include/icons.h).
@@ -4716,6 +5506,10 @@ fn icon_name(icon: Icon) -> &'static str {
         Icon::Down => "down",
         Icon::Back => "back",
         Icon::Forward => "fwd",
+        // the kinds below have a picture; these glyphs serve where only a line icon fits
+        Icon::Video => "play",
+        Icon::Code | Icon::Pdf => "edit",
+        Icon::DocumentsFolder | Icon::DownloadsFolder | Icon::PicturesFolder | Icon::MusicFolder | Icon::VideosFolder => "files",
         Icon::None => "",
     }
 }
@@ -4737,28 +5531,46 @@ fn tile_color(icon: Icon) -> Option<Color> {
     })
 }
 
-/// The tile of a row: a square of `size` (`ICON_TILE`) px in the color of its kind, with its icon in the
-/// on-accent color. Folders are yellow, documents blue, apps and packages green, the system volume teal.
-/// The tile keeps its color in every state of the row, so `_selected` changes nothing.
+/// The icon of a row, a square of `size` (`ICON_TILE`) px: the picture of a file, folder or drive, or a flat
+/// tile with its glyph in the on-accent color. Neither changes with the state of the row (`_selected`).
 pub fn draw_icon(s: &mut Surface, icon: Icon, x: i32, y: i32, size: i32, _selected: bool) {
-    let color = match tile_color(icon) {
+    let color = match tile_color(icon).or_else(|| art_name(icon).map(|_| blue())) {
         Some(c) => c,
         None => return,
     };
     draw_tile(s, icon, x, y, size, color);
 }
 
-/// A square tile of `size` px in `color` with the shared icon of `icon` on it in the on-accent color.
+/// The large tile of a kind of file: `size` px: its picture, or a tile in its color with its icon at
+/// `glyph` px (20, 28 or 36).
+pub fn draw_large_icon(s: &mut Surface, icon: Icon, x: i32, y: i32, size: i32, glyph: i32) {
+    if let Some(name) = art_name(icon) {
+        crate::appicon::draw_system(s, x, y, size, name);
+        return;
+    }
+    let Some(color) = tile_color(icon) else { return };
+    let inset = (size - glyph) / 2;
+    s.rrect(x, y, size, size, RADIUS, color);
+    s.icon(glyph, icon_name(icon), x + inset, y + inset, on_accent());
+}
+
+/// The picture of `icon`, `size` px; or, for an icon without one, a square tile in `color` with its glyph on it
+/// in the on-accent color.
 pub fn draw_tile(s: &mut Surface, icon: Icon, x: i32, y: i32, size: i32, color: Color) {
+    if let Some(name) = art_name(icon) {
+        crate::appicon::draw_system(s, x, y, size, name);
+        return;
+    }
     let g = (size - ICON10) / 2; // the design draws a glyph in a tile at 10 px, centred
     s.fill(x, y, size, size, color);
     s.icon10(icon_name(icon), x + g, y + g, on_accent());
 }
 
 /// The width of the strip of a window's pixels that the display server draws its frame line over: the design
-/// has the content inside that line. A maximized window, as wide as the screen, has no frame.
-fn frame_edge(width: i32, screen_w: i32) -> i32 {
-    if width >= screen_w {
+/// has the content inside that line. A maximized window keeps the line; only a full screen one, as large as
+/// the screen, has none.
+fn frame_edge(width: i32, height: i32, screen_w: i32, screen_h: i32) -> i32 {
+    if width >= screen_w && height >= screen_h {
         0
     } else {
         BORDER
@@ -4796,6 +5608,12 @@ pub fn attach(win: i32, focused: bool, f: impl FnMut(&mut Ui)) -> bool {
     drive(window, f)
 }
 
+/// `attach` for a window that keeps its size: its third title bar button is grey.
+pub fn attach_fixed(win: i32, f: impl FnMut(&mut Ui)) -> bool {
+    let Some(window) = Window::open(win, true, false) else { return false };
+    drive(window, f)
+}
+
 /// The loop of an app with one window.
 fn drive(mut window: Window, mut f: impl FnMut(&mut Ui)) -> bool {
     window.ui.hosted = true;
@@ -4817,12 +5635,37 @@ pub trait TwoWindows {
     fn side_is_question(&self) -> bool {
         false
     }
+    /// The first window was closed; the second one may stay.
+    fn main_closed(&mut self) {}
+    /// Can the first window carry tabs in its title bar? Then `main_window` begins with `Ui::title_tabs`, or
+    /// `Ui::no_title_tabs` while it has none to show, and its height includes the bar.
+    fn title_tabs(&self) -> bool {
+        false
+    }
     /// Do a piece of background work; true while there is more.
     fn work(&mut self) -> bool;
 }
 
-/// How long one window may wait while the other is open, in milliseconds.
-const BOTH_WAIT_MS: u32 = 30;
+/// What another thread of the program counted up to have the windows run again.
+static WAKES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Have every window of the toolkit run its closure again, soon. For a thread that learned something.
+pub fn wake_windows() {
+    WAKES.fetch_add(1, core::sync::atomic::Ordering::Release);
+}
+
+/// What a sidebar row carries at its right end (`Ui::sidebar_marks`); the names are those of include/icons.h.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowMark {
+    None,
+    /// A small button.
+    Button(&'static str),
+    /// A sign that takes no pointer.
+    Still(&'static str),
+}
+
+/// Sets the id of a row's mark apart from the row's own.
+const MARK_ID: u32 = 1 << 31;
 
 /// While there is work a window without input is run again this often: the second window shows the progress,
 /// the first one only follows what the work changes. A frame costs time the work could have had.
@@ -4843,10 +5686,17 @@ impl Timed {
         })
     }
 
+    /// `open` for a resizable window with tabs in its title bar; `h` is the height below the bar.
+    fn open_tabbed(title: &str, w: i32, h: i32) -> Option<Timed> {
+        let mut window = Window::create_tabbed(title, w, h)?;
+        window.ui.hosted = true;
+        Some(Timed { window, turned: 0 })
+    }
+
     /// Is a turn of this window wanted now, with work waiting? An event that is waiting is taken along.
     fn wanted(&mut self, every: u32) -> bool {
         self.window.poll();
-        let answered = self.window.poll_dialog();
+        let answered = self.window.poll_dialog() | self.window.poll_form();
         let now = sys::now_ms();
         let window = &mut self.window;
         let wanted = answered || window.pending.is_some() || window.woke.0 != 0 || window.settle || now.wrapping_sub(self.turned) >= every;
@@ -4861,12 +5711,15 @@ impl Timed {
 
 /// `run` for an app with two windows. The windows are closed when this returns.
 pub fn run_two(title: &str, w: i32, h: i32, app: &mut impl TwoWindows) -> bool {
-    let mut main = match Timed::open(title, w, h, None, true) {
+    let first = if app.title_tabs() { Timed::open_tabbed(title, w, h) } else { Timed::open(title, w, h, None, true) };
+    let mut main = match first {
         Some(t) => Some(t),
         None => return false,
     };
     // the second window, with what it was opened as: its size and the window it is a question of
     let mut side: Option<(Timed, ((i32, i32), Option<i32>))> = None;
+    // did one of the two windows just take an event? What it changed is shown before the next wait.
+    let mut fresh = false;
     loop {
         let working = app.work();
         // the second window opens, closes and changes its size (a new window: there is no resize call)
@@ -4874,12 +5727,17 @@ pub fn run_two(title: &str, w: i32, h: i32, app: &mut impl TwoWindows) -> bool {
         let over = main.as_ref().filter(|_| app.side_is_question()).map(|m| m.window.id());
         let kind = wanted.map(|(_, w, h)| ((w, h), over));
         if side.as_ref().map(|s| s.1) != kind {
-            if let Some((old, _)) = side.take() {
-                old.window.close();
-            }
-            if let Some((title, w, h)) = wanted {
+            // The new window is opened before the old one goes: a shutdown happens as soon as no window is left,
+            // and with the main window gone there must be no moment without one while a job runs.
+            let next = wanted.and_then(|(title, w, h)| {
                 // its content has one size
-                side = Timed::open(title, w, h, over, false).map(|t| (t, ((w, h), over)));
+                Timed::open(title, w, h, over, false).map(|t| (t, ((w, h), over)))
+            });
+            // With no window slot free the old window stays as it is, and the next turn tries again.
+            if next.is_some() || wanted.is_none() {
+                if let Some((old, _)) = core::mem::replace(&mut side, next) {
+                    old.window.close();
+                }
             }
         }
         if main.is_none() && side.is_none() {
@@ -4889,14 +5747,50 @@ pub fn run_two(title: &str, w: i32, h: i32, app: &mut impl TwoWindows) -> bool {
             sys::sleep_ms(1); // no window yet (a short job after the main window closed): let others run
             continue;
         }
+        // with no work and both windows open: sleep until one of the two has something
+        if !working && main.is_some() && side.is_some() {
+            let (Some(m), Some((s, _))) = (main.as_mut(), side.as_mut()) else { continue };
+            // the second window first: what is done in it shows in the first one in the same round
+            let side_open = s.window.turn(&mut |ui| app.side_window(ui));
+            let main_open = m.window.turn(&mut |ui| app.main_window(ui));
+            let (mut side_gone, mut main_gone) = (!side_open, !main_open);
+            if side_open && main_open {
+                let wait = if fresh { 0 } else { m.window.wait_ms().min(s.window.wait_ms()) };
+                crate::win::wait_any(&[m.window.id(), s.window.id()], wait);
+                fresh = false;
+                // only an event counts: a window that is redrawn at every wake (the test hooks ask for that)
+                // would otherwise keep the two from ever waiting
+                if s.window.poll() {
+                    fresh |= s.window.woke.0 != 0 || s.window.pending.is_some();
+                    side_gone = !s.window.handle();
+                }
+                if m.window.poll() {
+                    fresh |= m.window.woke.0 != 0 || m.window.pending.is_some();
+                    main_gone = !m.window.handle();
+                }
+            }
+            if side_gone {
+                if let Some((t, _)) = side.take() {
+                    t.window.close();
+                }
+            }
+            if main_gone {
+                if let Some(t) = main.take() {
+                    t.window.close();
+                    app.main_closed();
+                }
+            }
+            continue;
+        }
         // with work to do nothing is waited for
-        let longest = if working { 0 } else if main.is_some() && side.is_some() { BOTH_WAIT_MS } else { u32::MAX };
+        let longest = if working { 0 } else { u32::MAX };
         if let Some(t) = main.as_mut() {
             if !working || t.wanted(IDLE_FRAME_MS) {
                 t.turned = sys::now_ms();
                 if !t.window.step(longest, &mut |ui| app.main_window(ui)) {
                     if let Some(t) = main.take() {
                         t.window.close();
+                        app.main_closed();
                     }
                 }
             }
@@ -4932,6 +5826,8 @@ pub struct Window {
     seen: u32,
     /// When the app asked to run again (`request_frame_in`).
     due: Option<u32>,
+    /// `WAKES` when the window last ran.
+    wakes: u32,
     /// The window that asks a question over this one.
     dialog: Option<Box<dialog::Dialog>>,
 }
@@ -4944,9 +5840,7 @@ impl Window {
 
     /// Create a window with a title bar for the toolkit; with `over`, for a question of that window.
     fn create(title: &str, w: i32, h: i32, over: Option<i32>, resizable: bool) -> Option<Window> {
-        let mut t: Vec<u8> = Vec::from(title.as_bytes());
-        t.push(0);
-        let win = unsafe { win_create(t.as_ptr(), w, h) };
+        let win = crate::win::create_window(title, w, h);
         if win < 0 {
             sys::print("no display (is the GUI running? start QEMU with -device ramfb)\n");
             return None;
@@ -4959,13 +5853,29 @@ impl Window {
         Some(window)
     }
 
+    /// A window with tabs in its title bar (`WIN_F_TITLE_TABS`); `h` is the height below the bar.
+    fn create_tabbed(title: &str, w: i32, h: i32) -> Option<Window> {
+        let opts = crate::win::Opts { title, pos: None, size: (w, h + crate::titletabs::BAR_H), flags: crate::win::TITLE_TABS };
+        let Some(mut window) = crate::win::create(&opts).and_then(|id| Window::open(id, true, true)) else {
+            sys::print("cannot open a window with tabs\n");
+            return None;
+        };
+        window.ui.app_name = String::from(title);
+        Some(window)
+    }
+
     /// `new`; `resizable` false for a window that keeps its size.
     fn open(win: i32, focused: bool, resizable: bool) -> Option<Window> {
+        if resizable {
+            // This toolkit handles EV_RESIZE, so the window may be maximized. Said before the surface is fetched:
+            // the system may make a window smaller at this call, to fit beside the dock.
+            unsafe { win_set_resizable(win) };
+        }
         let front = Surface::of_window(win)?;
         let (mut sw, mut sh) = (0, 0);
         unsafe { win_screen_size(&mut sw, &mut sh) };
-        let edge = frame_edge(front.w, sw);
-        let surf = Surface::detached(front.w - 2 * edge, front.h - edge);
+        let edge = frame_edge(front.w, front.h, sw, sh);
+        let surf = Surface::detached(front.w - 2 * edge, front.h - edge, front.percent());
         let ui = Ui {
             w: surf.w,
             h: surf.h,
@@ -4978,11 +5888,27 @@ impl Window {
             win,
             mouse: (-1, -1),
             mouse_down: false,
+            press_at: (0, 0),
+            dragged: false,
             pressed: false,
             released: false,
             double: false,
             right_pressed: false,
             press_mods: 0,
+            release_mods: 0,
+            scroll_mods: 0,
+            triple: false,
+            double_at: None,
+            text_drag: None,
+            dnd: Default::default(),
+            middle_down: None,
+            middle_click: None,
+            side_middle: None,
+            row_middle: None,
+            side_focused: false,
+            side_menu: None,
+            side_marks: Vec::new(),
+            side_marked: None,
             ch: None,
             key: None,
             more_chars: Vec::new(),
@@ -4991,20 +5917,28 @@ impl Window {
             word_selected: false,
             text_mode: 0,
             text_mode_sent: 0,
+            shape: Default::default(),
+            shape_sent: Default::default(),
             ev_time: 0,
             ring: false,
             field_error: false,
+            field_end_inset: 0,
             form_note: None,
             drop: None,
             drop_pick: None,
             tab_list: None,
             text_menu: None,
             text_menu_pick: None,
+            edit: Default::default(),
             scroll: 0,
             close_req: false,
-            open_req: None,
-            handoff_req: Default::default(),
+            open_req: Default::default(),
             windows_changed: false,
+            handoff_req: Default::default(),
+            picked: None,
+            keyapp: None,
+            locked: false,
+            raw: (0, 0),
             secret_shown: false,
             capture_off: false,
             secrets: Vec::new(),
@@ -5023,6 +5957,9 @@ impl Window {
             placed: Rect { x: 0, y: 0, w: 0, h: 0 },
             menu: MenuState::default(),
             dimmed: Vec::new(),
+            notes: Vec::new(),
+            list_scroll: 0,
+            scroll_to: None,
             reveal: false,
             band: None,
             renaming: None,
@@ -5034,6 +5971,8 @@ impl Window {
             hosted: false,
             sheet_deaf_until: None,
             asked: None,
+            form: None,
+            form_asked: false,
             answer: None,
             typed: None,
             app_name: String::new(),
@@ -5053,6 +5992,7 @@ impl Window {
             menu_spec: String::new(),
             menu_entries: Vec::new(),
             menu_click: None,
+            later: Vec::new(),
             quit: false,
             intercept: false,
             animate: false,
@@ -5061,19 +6001,20 @@ impl Window {
             drawing: false,
             shown: 0,
             published: 0,
+            confirm: false,
+            awaited: 0,
+            asked_at: 0,
+            second: frame::Second::default(),
             redraw: true,
             full_redraw: false,
             shown_list: None,
             limit: None,
-            caret: None,
+            carets: Vec::new(),
             sleep: false,
             now: 0,
         };
-        if resizable {
-            unsafe { win_set_resizable(win) }; // this toolkit handles EV_RESIZE, so the window may be maximized
-        }
         // the first frame, and then whatever wakes the loop
-        Some(Window { ui, pending: None, woke: (0, RawEvent::default()), settle: true, seen: 0, due: None, dialog: None })
+        Some(Window { ui, pending: None, woke: (0, RawEvent::default()), settle: true, seen: 0, due: None, wakes: 0, dialog: None })
     }
 
     pub fn id(&self) -> i32 {
@@ -5092,6 +6033,10 @@ impl Window {
             self.seen = version;
             self.ui.full_redraw = crate::settings::get_bool("ui.full_redraw", false);
         }
+        for e in core::mem::take(&mut self.ui.later) {
+            self.ui.apply(&e);
+            self.settle = true;
+        }
         self.ui.cycle(self.settle, f);
         if self.ui.quit {
             return false;
@@ -5101,17 +6046,21 @@ impl Window {
         self.ui.now = sys::now_ms();
         self.ui.blink();
         self.serve_dialog();
+        if !self.ui.form_asked {
+            self.ui.close_form();
+        }
         true
     }
 
     /// Is an event already here, so that there is nothing to wait for?
     pub fn has_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || !self.ui.later.is_empty()
     }
 
     /// How long the wait may last as far as this window is concerned.
     pub fn wait_ms(&self) -> u32 {
-        if self.pending.is_some() || self.ui.animate {
+        // a frame that found no free buffer is not drawn over and over
+        if self.pending.is_some() || !self.ui.later.is_empty() || (self.ui.animate && !self.ui.second.owed) {
             return 0;
         }
         let now = sys::now_ms();
@@ -5120,6 +6069,7 @@ impl Window {
             None if self.ui.sleep => u32::MAX, // `sleep_until_input`: nothing to do before the next event
             None => frame::POLL_MS - now % frame::POLL_MS,
         };
+        let wait = if self.ui.second.owed { wait.min(frame::SWAP_MS) } else { wait };
         // and no longer than the back buffer is to be kept
         match self.ui.release_due_in() {
             Some(left) => wait.min(left.max(1)),
@@ -5133,7 +6083,9 @@ impl Window {
         self.ui.now = sys::now_ms();
         self.ui.ev_time = self.ui.now;
         let timer = self.due.is_some_and(|d| self.ui.now.wrapping_sub(d) as i32 >= 0);
-        if r != 0 || self.ui.animate || timer || self.ui.full_redraw || crate::settings::version() != self.seen {
+        let wakes = WAKES.load(core::sync::atomic::Ordering::Acquire);
+        let woken = core::mem::replace(&mut self.wakes, wakes) != wakes;
+        if r != 0 || self.ui.animate || self.ui.second.owed || timer || woken || self.ui.full_redraw || crate::settings::version() != self.seen {
             self.woke = (r, ev);
             return true;
         }
@@ -5175,7 +6127,9 @@ impl Window {
         if !self.turn(f) {
             return false;
         }
-        if self.dialog.is_some() {
+        if self.ui.form.is_some() {
+            self.wait_with_form(longest);
+        } else if self.dialog.is_some() {
             self.wait_with_dialog(longest);
         } else {
             self.wait(longest);
@@ -5243,7 +6197,10 @@ impl Window {
             // A click or key press (or a drag) can change what the interface is built from before the
             // widget that took it: draw, unless the next event is already here and its frame will show
             // the result anyway. A move with no button held draws only if something looks different.
-            self.settle |= (ev.kind != EV_MOVE || self.ui.mouse_down) && self.pending.is_none();
+            // A frame answer changes nothing by itself: draw only if the closure then draws something else.
+            // a drag over a window without a target changes nothing in it
+            let passing = matches!(ev.kind, dragdrop::EV_DRAG | dragdrop::EV_DRAG_LEAVE) && !self.ui.dnd.listens;
+            self.settle |= ev.kind != EV_FRAME && (ev.kind != EV_MOVE || self.ui.mouse_down) && !passing && self.pending.is_none();
             // The event has been applied: what was typed (possibly into a password field) does not stay
             // in this variable until the next event overwrites it.
             unsafe { core::ptr::write_volatile(&mut ev, RawEvent::default()) };
@@ -5254,6 +6211,7 @@ impl Window {
     /// Close the window.
     pub fn close(mut self) {
         self.close_dialog(); // a question goes with its window
+        self.ui.close_form();
         unsafe { win_close(self.ui.win) };
     }
 }

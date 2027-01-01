@@ -51,12 +51,28 @@ struct drm_get_cap { uint64_t capability, value; };
 struct drm_gem_close { uint32_t handle, pad; };
 
 #define DRM_CAP_PRIME               0x05
+#define DRM_CAP_TIMESTAMP_MONOTONIC 0x06
 #define DRM_CAP_SYNCOBJ             0x13
 #define DRM_CAP_SYNCOBJ_TIMELINE    0x14
 
 #define DRM_IOCTL_VERSION           GPU_IOWR(DRM_NR_VERSION, struct drm_version)
 #define DRM_IOCTL_GET_CAP           GPU_IOWR(DRM_NR_GET_CAP, struct drm_get_cap)
 #define DRM_IOCTL_GEM_CLOSE         GPU_IOW(DRM_NR_GEM_CLOSE, struct drm_gem_close)
+
+/* The device file's numbers: those of Linux's first render node, /dev/dri/renderD128 */
+#define GPU_DEV_MAJOR               226
+#define GPU_DEV_MINOR               128
+/* MeoOS's own call, at the end of DRM's range, which Linux does not use: where the device is, which Linux tells
+ * through /sys. libdrm asks it (tools/libdrm). The rest is 0 for a device that is not on a PCI bus. */
+#define DRM_NR_MEOOS_DEVICE         0xff
+#define DRM_MEOOS_BUS_PLATFORM      0
+#define DRM_MEOOS_BUS_PCI           1
+struct drm_meoos_device {
+    uint16_t bustype, domain;
+    uint8_t bus, dev, func, revision;
+    uint16_t vendor, device, subvendor, subdevice;
+};
+#define DRM_IOCTL_MEOOS_DEVICE      GPU_IOC(GPU_IOC_READ, DRM_NR_MEOOS_DEVICE, struct drm_meoos_device)
 
 /* ---- buffers as descriptors (drivers with GPU_FEATURE_PRIME) ---- */
 #define DRM_NR_PRIME_HANDLE_TO_FD   0x2d
@@ -69,12 +85,15 @@ struct drm_prime_handle { uint32_t handle, flags; int32_t fd; };
 #define DRM_IOCTL_PRIME_HANDLE_TO_FD    GPU_IOWR(DRM_NR_PRIME_HANDLE_TO_FD, struct drm_prime_handle)
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE    GPU_IOWR(DRM_NR_PRIME_FD_TO_HANDLE, struct drm_prime_handle)
 
-/* ioctl() of a buffer's descriptor: its fences as a sync file, or a sync file's fences onto it. Numbers and
- * layout of Linux's dma-buf.h (NOTICE.md). */
+/* ioctl() of a buffer's descriptor: before and after the processor reads or writes it in a mapping; its fences as a
+ * sync file, or a sync file's fences onto it. Numbers and layout of Linux's dma-buf.h (NOTICE.md). */
+struct dma_buf_sync { uint64_t flags; };                    /* DMA_BUF_SYNC_*, with _END when it is done */
 struct dma_buf_sync_file { uint32_t flags; int32_t fd; };   /* fd: out for export, in for import */
 #define DMA_BUF_SYNC_READ       (1u << 0)
 #define DMA_BUF_SYNC_WRITE      (1u << 1)
 #define DMA_BUF_SYNC_RW         (DMA_BUF_SYNC_READ | DMA_BUF_SYNC_WRITE)
+#define DMA_BUF_SYNC_END        (1u << 2)
+#define DMA_BUF_IOCTL_SYNC  (1u << 30 | (uint32_t)sizeof(struct dma_buf_sync) << 16 | (uint32_t)'b' << 8 | 0u)
 #define DMA_BUF_IOCTL_EXPORT_SYNC_FILE \
     (3u << 30 | (uint32_t)sizeof(struct dma_buf_sync_file) << 16 | (uint32_t)'b' << 8 | 2u)
 #define DMA_BUF_IOCTL_IMPORT_SYNC_FILE \
@@ -175,6 +194,7 @@ struct drm_test_signal { uint32_t slot, pad; };
 #define I915_NR_GEM_CREATE          0x5b
 #define I915_NR_GEM_EXECBUFFER2     0x69
 #define I915_NR_GET_RESET_STATS     0x72
+#define I915_NR_REG_READ            0x71
 #define I915_NR_GEM_CREATE_EXT      0x7c
 #define I915_NR_GEM_MMAP_OFFSET     0x64
 #define I915_NR_GEM_CONTEXT_CREATE  0x6d
@@ -269,6 +289,12 @@ struct drm_i915_gem_create_ext_memory_regions {
 };
 struct drm_i915_reset_stats { uint32_t ctx_id, flags, reset_count, batch_active, batch_pending, pad; };
 
+/* REG_READ: the one register it reads here is the render engine's timestamp, at this offset; the low bit asks for
+ * all 8 bytes */
+struct drm_i915_reg_read { uint64_t offset, val; };
+#define I915_REG_READ_TIMESTAMP     0x2358u
+#define I915_REG_READ_8B_WA         1u
+
 struct drm_i915_gem_exec_object2 {
     uint32_t handle, relocation_count;
     uint64_t relocs_ptr, alignment, offset, flags, rsvd1, rsvd2;
@@ -325,6 +351,7 @@ struct drm_i915_gem_mmap_offset {
 #define DRM_IOCTL_I915_GEM_EXECBUFFER2 \
     GPU_IOW(I915_NR_GEM_EXECBUFFER2, struct drm_i915_gem_execbuffer2)
 #define DRM_IOCTL_I915_GET_RESET_STATS  GPU_IOWR(I915_NR_GET_RESET_STATS, struct drm_i915_reset_stats)
+#define DRM_IOCTL_I915_REG_READ         GPU_IOWR(I915_NR_REG_READ, struct drm_i915_reg_read)
 #define DRM_IOCTL_I915_GEM_CREATE_EXT   GPU_IOWR(I915_NR_GEM_CREATE_EXT, struct drm_i915_gem_create_ext)
 #define DRM_IOCTL_I915_GEM_CREATE       GPU_IOWR(I915_NR_GEM_CREATE, struct drm_i915_gem_create)
 #define DRM_IOCTL_I915_GEM_MMAP_OFFSET  GPU_IOWR(I915_NR_GEM_MMAP_OFFSET, struct drm_i915_gem_mmap_offset)

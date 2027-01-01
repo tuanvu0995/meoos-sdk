@@ -4,9 +4,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// The longest command line the launch call takes, in bytes (the kernel's buffer is 160 with the NUL;
-/// a longer line is refused there, never cut short).
-pub const LINE_MAX: usize = 159;
+/// The longest command line the launch call takes, in bytes (`CMDLINE_MAX - 1` of include/shell.h; a longer
+/// line is refused there, never cut short).
+pub const LINE_MAX: usize = 2111;
 
 /// Why a command line could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

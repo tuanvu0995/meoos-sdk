@@ -1,25 +1,15 @@
-//! Vulkan for a meokit app: the `ash` bindings on the Vulkan loader of the package meo-vulkan, and a window to
-//! copy the frames into. `no_std`, like the app. A program that uses this crate is linked against glibc, with the
+//! Vulkan for a meokit app: the `ash` bindings on the Vulkan loader of the package meo-vulkan, and a window with
+//! a Vulkan surface. `no_std`, like the app. A program that uses this crate is linked against glibc, with the
 //! C layer in glibc.c, by tools/venus/package.py (docs/vulkan-package.md).
 //!
-//! There is no `VK_KHR_surface` or swapchain: the app draws off screen, reads the image back and copies it into
-//! [`Window::frame`].
+//! An app enables [`INSTANCE_EXTENSIONS`], makes a surface with [`Window::surface`] and the device extension
+//! `VK_KHR_swapchain`, and draws into a swapchain as anywhere else.
 #![no_std]
 
 pub use ash;
 pub use ash::vk;
 
 use core::ffi::{c_char, c_int, CStr};
-
-/// `struct gfx_surface` of include/gfx.h
-#[repr(C)]
-struct Surface {
-    px: *mut u32,
-    w: c_int,
-    h: c_int,
-    stride: c_int,
-    clip: [c_int; 4],
-}
 
 /// `struct win_event` of include/win.h
 #[repr(C)]
@@ -33,11 +23,16 @@ struct RawEvent {
     y: i32,
     key: u32,
     ch: u32,
+    spare: u32,
+    time_us: u64,
 }
 
 /// `WIN_EV_RESIZE` and `WIN_EV_CLOSE` of include/win.h; glibc.c checks the values
 const EV_RESIZE: u8 = 10;
 const EV_CLOSE: u8 = 7;
+/// `WIN_EV_RAW_MOTION` and `WIN_EV_POINTER_LOCK` (pointer lock)
+const EV_RAW_MOTION: u8 = 26;
+const EV_POINTER_LOCK: u8 = 27;
 
 extern "system" {
     // of libvulkan.so.1
@@ -47,16 +42,23 @@ extern "system" {
 extern "C" {
     // include/win.h, given by glibc.c
     fn win_create(title: *const c_char, w: c_int, h: c_int) -> c_int;
-    fn win_surface(id: c_int, out: *mut Surface) -> c_int;
     fn win_set_resizable(id: c_int);
-    fn win_present(id: c_int);
     fn win_wait(id: c_int, ev: *mut RawEvent, timeout_ms: u32) -> c_int;
     fn win_close(id: c_int);
+    fn win_set_pointer_lock(id: c_int, on: c_int) -> c_int;
     // glibc.c
     fn meoos_vulkan_setup();
+    fn meoos_surface_create(instance: vk::Instance, window: c_int, out: *mut vk::SurfaceKHR) -> vk::Result;
     fn millis() -> u32;
     fn task_sleep(ms: u32);
 }
+
+/// What an instance enables to get a surface of a window.
+pub const INSTANCE_EXTENSIONS: [*const c_char; 3] = [
+    ash::khr::surface::NAME.as_ptr(),
+    ash::ext::headless_surface::NAME.as_ptr(),
+    c"VK_MEOOS_surface".as_ptr(),
+];
 
 /// The Vulkan entry points. Call before anything else of Vulkan: it tells the loader where the driver is.
 pub fn entry() -> ash::Entry {
@@ -77,36 +79,19 @@ pub fn sleep_ms(ms: u32) {
 }
 
 pub enum Event {
-    /// The window has another size: [`Window::frame`] gives the new one.
+    /// The window has another size: the swapchain has to be made again.
     Resized,
     /// The close button, or the system.
     Close,
+    /// How far the mouse moved while the pointer is locked ([`Window::pointer_lock`]), in its own counts.
+    RawMotion(i32, i32),
+    /// The system ended the pointer lock (focus loss, Esc, the Super key, a prompt, the lock screen).
+    LockEnded,
 }
 
 /// One window (the C layer holds one at a time). It closes when dropped.
 pub struct Window {
     id: c_int,
-}
-
-/// The pixels of a window: 0xXXRRGGBB, `stride` words a line.
-pub struct Frame<'a> {
-    pub width: usize,
-    pub height: usize,
-    stride: usize,
-    pixels: &'a mut [u32],
-}
-
-impl Frame<'_> {
-    /// Copy an image of `width` words a line into the window, as much of it as fits.
-    pub fn copy_from(&mut self, image: &[u32], width: usize) {
-        let row = width.min(self.width);
-        if width == 0 {
-            return;
-        }
-        for (to, from) in self.pixels.chunks_mut(self.stride).zip(image.chunks_exact(width)).take(self.height) {
-            to[..row].copy_from_slice(&from[..row]);
-        }
-    }
 }
 
 impl Window {
@@ -120,21 +105,14 @@ impl Window {
         Some(Window { id })
     }
 
-    /// `None` once the window is gone.
-    pub fn frame(&mut self) -> Option<Frame<'_>> {
-        let mut s = Surface { px: core::ptr::null_mut(), w: 0, h: 0, stride: 0, clip: [0; 4] };
-        if unsafe { win_surface(self.id, &mut s) } < 0 || s.w <= 0 || s.h <= 0 || s.stride < s.w {
-            return None;
-        }
-        let (width, height, stride) = (s.w as usize, s.h as usize, s.stride as usize);
-        // SAFETY: the kernel maps stride x height words for the window until the next resize, which the
-        // borrow of self keeps the caller from taking while the frame lives
-        let pixels = unsafe { core::slice::from_raw_parts_mut(s.px, stride * height) };
-        Some(Frame { width, height, stride, pixels })
-    }
-
-    pub fn present(&mut self) {
-        unsafe { win_present(self.id) }
+    /// A surface of this window (`VK_MEOOS_surface`). Destroy it, and its swapchains, before the window.
+    ///
+    /// # Safety
+    /// `instance` must be one made through [`entry`] with [`INSTANCE_EXTENSIONS`].
+    pub unsafe fn surface(&self, instance: vk::Instance) -> Result<vk::SurfaceKHR, vk::Result> {
+        let mut surface = vk::SurfaceKHR::null();
+        meoos_surface_create(instance, self.id, &mut surface).result()?;
+        Ok(surface)
     }
 
     /// The next queued event that matters here, without waiting.
@@ -144,10 +122,18 @@ impl Window {
             match event.kind {
                 EV_RESIZE => return Some(Event::Resized),
                 EV_CLOSE => return Some(Event::Close),
+                EV_RAW_MOTION => return Some(Event::RawMotion(event.x, event.y)),
+                EV_POINTER_LOCK => return Some(Event::LockEnded),
                 _ => {}
             }
         }
         None
+    }
+
+    /// Locks the pointer to the window (include/win.h, `win_set_pointer_lock`): hidden and still, its moves come
+    /// as [`Event::RawMotion`]. Only right after a real click or key press in the focused window. False: refused.
+    pub fn pointer_lock(&mut self, on: bool) -> bool {
+        unsafe { win_set_pointer_lock(self.id, c_int::from(on)) == 0 }
     }
 
     /// A minimized window is not seen: there is no need to draw.

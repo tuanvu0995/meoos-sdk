@@ -9,13 +9,16 @@ use core::ffi::{c_char, c_int, c_void};
 #[derive(Clone, Copy)]
 pub struct Surface {
     px: *mut u32,
-    pub w: c_int,
-    pub h: c_int,
+    /// The C struct's size and stride, and its clip below: **real** pixels (`scale`).
+    pw: c_int,
+    ph: c_int,
     stride: c_int,
     cx0: c_int,
     cy0: c_int,
     cx1: c_int,
     cy1: c_int,
+    /// Interface size in percent; 0 = 100 (include/gfx.h). The last field of the C struct.
+    scale: c_int,
     // Below: the toolkit's own, after the C struct (include/gfx.h), which C code never sees.
     /// Every clip stays inside this rectangle (a scroll area); a negative width: no limit.
     bx: c_int,
@@ -37,9 +40,17 @@ pub struct Surface {
     ly: c_int,
     lw: c_int,
     lh: c_int,
+    /// The size in logical pixels: what every drawing call and every layout uses. At 100 % it is the real one.
+    pub w: c_int,
+    pub h: c_int,
 }
 
 extern "C" {
+    fn gfx_cells(s: *mut Surface, x: c_int, y: c_int, w: c_int, h: c_int, color: u32);
+    fn gfx_set_scale(s: *mut Surface, percent: c_int);
+    fn gfx_px(v: c_int, percent: c_int) -> c_int;
+    fn gfx_unpx(p: c_int, percent: c_int) -> c_int;
+    fn win_client_size(id: c_int, w: *mut c_int, h: *mut c_int) -> c_int;
     fn gfx_clip(s: *mut Surface, x: c_int, y: c_int, w: c_int, h: c_int);
     fn gfx_clip_reset(s: *mut Surface);
     fn gfx_clear(s: *mut Surface, color: u32);
@@ -62,7 +73,7 @@ extern "C" {
 // Icon sizes of include/icons.h.
 pub const ICON10: c_int = 10;
 const ICON28: c_int = 28;
-const ICON12: c_int = 12;
+pub const ICON12: c_int = 12;
 
 /// An icon name as a C string. Names are short ASCII words; a longer one is cut and then draws nothing.
 fn icon_name(name: &str) -> [u8; 16] {
@@ -100,11 +111,18 @@ pub enum Font {
     SemiBold = 4,
 }
 
+// the places include/gfx.h asserts for struct gfx_surface, so that the two cannot drift apart
+const _: () = assert!(core::mem::offset_of!(Surface, scale) == 36 && core::mem::offset_of!(Surface, bx) == 40);
+
 impl Surface {
+    /// A surface of nothing yet, at 100 %.
+    fn blank() -> Surface {
+        Surface { px: core::ptr::null_mut(), pw: 0, ph: 0, stride: 0, cx0: 0, cy0: 0, cx1: 0, cy1: 0, scale: 0, bx: 0, by: 0, bw: -1, bh: 0, off: 0, hash: crate::repaint::EMPTY, log: core::ptr::null_mut(), pending: crate::repaint::EMPTY, chars: 0, lx: 0, ly: 0, lw: -1, lh: 0, w: 0, h: 0 }
+    }
     /// The pixels of window `id` (None if the window is gone).
     pub fn of_window(id: i32) -> Option<Surface> {
-        let mut s = Surface { px: core::ptr::null_mut(), w: 0, h: 0, stride: 0, cx0: 0, cy0: 0, cx1: 0, cy1: 0, bx: 0, by: 0, bw: -1, bh: 0, off: 0, hash: crate::repaint::EMPTY, log: core::ptr::null_mut(), pending: crate::repaint::EMPTY, chars: 0, lx: 0, ly: 0, lw: -1, lh: 0 };
-        if unsafe { win_surface(id, &mut s) } < 0 {
+        let mut s = Surface::blank();
+        if unsafe { win_surface(id, &mut s) } < 0 || unsafe { win_client_size(id, &mut s.w, &mut s.h) } < 0 {
             None
         } else {
             Some(s)
@@ -112,27 +130,61 @@ impl Surface {
     }
     /// A surface over your own pixel buffer (`w * h` values, 0x00RRGGBB).
     pub fn over(px: &mut [u32], w: i32, h: i32) -> Surface {
-        Surface { px: px.as_mut_ptr(), w, h, stride: w, cx0: 0, cy0: 0, cx1: w, cy1: h, bx: 0, by: 0, bw: -1, bh: 0, off: 0, hash: crate::repaint::EMPTY, log: core::ptr::null_mut(), pending: crate::repaint::EMPTY, chars: 0, lx: 0, ly: 0, lw: -1, lh: 0 }
+        Surface { px: px.as_mut_ptr(), pw: w, ph: h, stride: w, cx1: w, cy1: h, w, h, ..Surface::blank() }
     }
-    /// A surface of `w * h` without pixels, for runs that must not draw: commands are recorded, and rows
-    /// read as empty. It must be replaced before anything is drawn.
-    pub(crate) fn detached(w: i32, h: i32) -> Surface {
-        let mut s = Surface::over(&mut [], 0, 0);
-        (s.px, s.w, s.h, s.stride, s.cx1, s.cy1) = (core::ptr::null_mut(), w, h, w, w, h);
+    /// A surface of `w * h` logical pixels at `percent` without pixels, for runs that must not draw: commands
+    /// are recorded, and rows read as empty. It must be replaced before anything is drawn.
+    pub(crate) fn detached(w: i32, h: i32, percent: i32) -> Surface {
+        let mut s = Surface::blank();
+        s.set_scale(percent);
+        (s.w, s.h, s.pw, s.ph) = (w, h, s.to_real(w), s.to_real(h));
+        (s.stride, s.cx1, s.cy1) = (s.pw, s.pw, s.ph);
         s.off = 1; // whatever is drawn before it is replaced goes nowhere
         s
     }
-    /// The part of a `w * h` buffer that a window's content is drawn into: all of it but `edge` columns at the
-    /// left and at the right and `edge` rows at the bottom.
-    pub fn inside(px: &mut [u32], w: i32, h: i32, edge: i32) -> Surface {
-        assert!(px.len() >= (w * h) as usize && w > 2 * edge && h > edge && edge >= 0);
-        let (iw, ih) = (w - 2 * edge, h - edge);
-        Surface { px: unsafe { px.as_mut_ptr().add(edge as usize) }, w: iw, h: ih, stride: w, cx0: 0, cy0: 0, cx1: iw, cy1: ih, bx: 0, by: 0, bw: -1, bh: 0, off: 0, hash: crate::repaint::EMPTY, log: core::ptr::null_mut(), pending: crate::repaint::EMPTY, chars: 0, lx: 0, ly: 0, lw: -1, lh: 0 }
+    /// The part of a window's buffer of `pw * ph` real pixels that its content of `w * h` logical ones is drawn
+    /// into: all of it but `edge` logical columns at the left and at the right and `edge` rows at the bottom.
+    pub(crate) fn inside(px: &mut [u32], (pw, ph): (i32, i32), (w, h): (i32, i32), edge: i32, percent: i32) -> Surface {
+        let mut s = Surface::blank();
+        s.set_scale(percent);
+        let e = s.to_real(edge);
+        assert!(px.len() >= (pw * ph) as usize && pw > 2 * e && ph > e && edge >= 0);
+        s.px = unsafe { px.as_mut_ptr().add(e as usize) };
+        (s.pw, s.ph, s.stride) = (pw - 2 * e, ph - e, pw);
+        (s.cx1, s.cy1, s.w, s.h) = (s.pw, s.ph, w, h);
+        s
+    }
+    /// The interface size in percent that the drawing calls turn logical pixels into real ones with.
+    pub fn percent(&self) -> i32 {
+        if self.scale == 0 { 100 } else { self.scale }
+    }
+    fn scaled(&self) -> bool {
+        self.percent() != 100
+    }
+    /// Draw at `percent` (90, 100, 125 or 150) from here on. For a surface of your own.
+    pub fn set_scale(&mut self, percent: i32) {
+        unsafe { gfx_set_scale(self, percent) }
+    }
+    /// The size of the pixels themselves.
+    pub fn real_size(&self) -> (i32, i32) {
+        (self.pw, self.ph)
+    }
+    /// The real position of the logical edge `v` (gfx.h, `gfx_px`).
+    pub(crate) fn to_real(&self, v: i32) -> i32 {
+        if self.scaled() { unsafe { gfx_px(v, self.percent()) } } else { v }
+    }
+    /// The logical pixel that holds the real pixel `p`.
+    pub(crate) fn to_logical(&self, p: i32) -> i32 {
+        if self.scaled() { unsafe { gfx_unpx(p, self.percent()) } } else { p }
+    }
+    /// The logical rectangle that covers a rectangle of real pixels.
+    pub(crate) fn cover(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> (i32, i32, i32, i32) {
+        (self.to_logical(x0), self.to_logical(y0), self.to_logical(x1 - 1) + 1, self.to_logical(y1 - 1) + 1)
     }
     /// Copy all pixels to `dst` (same size).
     pub fn copy_to(&self, dst: &mut Surface) {
-        let n = (self.w.min(dst.w)) as usize;
-        for y in 0..self.h.min(dst.h) {
+        let n = (self.pw.min(dst.pw)) as usize;
+        for y in 0..self.ph.min(dst.ph) {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     self.px.add((y * self.stride) as usize),
@@ -178,6 +230,12 @@ impl Surface {
             (2..=4 | 6 | 12 | 15 | 16, &[x, y, w, h, ..]) => (x, y, w, h),
             (5, &[x, y, w, h, _, blur, dy, _]) => (x - blur, y + dy - blur, w + 2 * blur, h + 2 * blur),
             (7, &[x0, y0, x1, y1, t, _]) => (x0.min(x1) - t, y0.min(y1) - t, (x0 - x1).abs() + 2 * t + 1, (y0 - y1).abs() + 2 * t + 1),
+            (17, &[x, y, w, h, ..]) => (x, y, w, h),
+            (18, &[x, y, w, h, percent, _]) => {
+                let real = |v| unsafe { gfx_px(v, percent) };
+                let (x1, y1) = (self.to_logical(self.to_real(x) + real(w) - 1), self.to_logical(self.to_real(y) + real(h) - 1));
+                (x, y, x1 + 1 - x, y1 + 1 - y)
+            }
             (8, &[x, y, _]) => (x, y, ICON12, ICON12),
             (9, &[x, y, _]) => (x, y, ICON10, ICON10),
             (10, &[font, x, y, _]) => {
@@ -187,7 +245,8 @@ impl Surface {
             (11 | 13, &[x, y, size, ..]) => (x, y, size, size),
             _ => (0, 0, self.w, self.h),
         };
-        let d = Damage { x0: x.max(self.cx0), y0: y.max(self.cy0), x1: (x + w).min(self.cx1), y1: (y + h_).min(self.cy1) };
+        let (cx0, cy0, cx1, cy1) = self.clip_edges();
+        let d = Damage { x0: x.max(cx0), y0: y.max(cy0), x1: (x + w).min(cx1), y1: (y + h_).min(cy1) };
         let touched = d.x0 < d.x1 && d.y0 < d.y1;
         if touched && !self.log.is_null() {
             // the list is the surface owner's and outlives the pass it is set for
@@ -218,31 +277,40 @@ impl Surface {
         self.pending = crate::repaint::fold(self.pending, n as u64);
         let _ = self.list(0, &[]);
     }
-    /// The current clip as (x0, y0, x1, y1).
+    /// The current clip as (x0, y0, x1, y1), logical: every pixel it lets through is inside.
     pub(crate) fn clip_edges(&self) -> (i32, i32, i32, i32) {
-        (self.cx0, self.cy0, self.cx1, self.cy1)
+        if self.cx1 <= self.cx0 || self.cy1 <= self.cy0 {
+            return (0, 0, 0, 0);
+        }
+        self.cover(self.cx0, self.cy0, self.cx1, self.cy1)
     }
-    /// The pixels of row `y` for the toolkit's own reading and patching (comparing frames, the caret):
+    /// The pixels of **real** row `y` for the toolkit's own reading and patching (comparing frames, the caret):
     /// nothing is recorded. Empty if y is outside.
     pub(crate) fn pixels(&mut self, y: i32) -> &mut [u32] {
-        if y < 0 || y >= self.h || self.px.is_null() {
+        if y < 0 || y >= self.ph || self.px.is_null() {
             return &mut [];
         }
-        unsafe { core::slice::from_raw_parts_mut(self.px.add((y * self.stride) as usize), self.w as usize) }
+        unsafe { core::slice::from_raw_parts_mut(self.px.add((y * self.stride) as usize), self.pw as usize) }
+    }
+    /// Point the surface at another buffer of the same shape: its clip, hash and limit stay.
+    pub(crate) fn retarget(&mut self, px: *mut u32) {
+        self.px = px;
     }
     /// Where the pixels are: another place means another surface (maximized, restored).
     pub(crate) fn address(&self) -> usize {
         self.px as usize
     }
-    /// One row of pixels (0x00RRGGBB), for code that renders glyphs itself (the Terminal). Empty if y is outside.
+    /// One row of **real** pixels (0x00RRGGBB), for code that renders glyphs itself (the Terminal). Empty if y
+    /// is outside. A program that uses it keeps its windows at 100 % (`ui::logical_pixels`).
     pub fn row_mut(&mut self, y: i32) -> &mut [u32] {
-        if y < 0 || y >= self.h || self.px.is_null() {
+        if y < 0 || y >= self.ph || self.px.is_null() {
             return &mut [];
         }
         self.always_changed();
-        unsafe { core::slice::from_raw_parts_mut(self.px.add((y * self.stride) as usize), self.w as usize) }
+        unsafe { core::slice::from_raw_parts_mut(self.px.add((y * self.stride) as usize), self.pw as usize) }
     }
     /// Move `n` rows of pixels from row `src` to row `dst` (the ranges may overlap): scrolling without redrawing.
+    /// At another size than 100 % the rows moved are the real ones those rows start at.
     pub fn move_rows(&mut self, dst: i32, src: i32, n: i32) {
         if n <= 0 || dst < 0 || src < 0 || dst + n > self.h || src + n > self.h {
             return;
@@ -251,13 +319,50 @@ impl Surface {
         if self.off != 0 {
             return; // moving twice would not be moving once
         }
-        if self.stride == self.w {
-            unsafe { core::ptr::copy(self.px.add((src * self.stride) as usize), self.px.add((dst * self.stride) as usize), (n * self.stride) as usize) }
-        } else {
-            for i in 0..n {
-                let k = if dst < src { i } else { n - 1 - i };
-                unsafe { core::ptr::copy(self.px.add(((src + k) * self.stride) as usize), self.px.add(((dst + k) * self.stride) as usize), self.w as usize) }
+        let (dst, src, n) = (self.to_real(dst), self.to_real(src), self.to_real(src + n) - self.to_real(src));
+        let n = n.min(self.ph - dst).min(self.ph - src);
+        for i in 0..n {
+            let k = if dst < src { i } else { n - 1 - i };
+            unsafe { core::ptr::copy(self.px.add(((src + k) * self.stride) as usize), self.px.add(((dst + k) * self.stride) as usize), self.pw as usize) }
+        }
+    }
+    /// A filled cell that tiles with its neighbours (gfx.h, `gfx_cells`): for pictures made of small squares,
+    /// where `fill` would take a side of 1 for a line.
+    pub fn cell(&mut self, x: i32, y: i32, w: i32, h: i32, c: Color) {
+        if self.record(17, &[x, y, w, h, c as i32]) {
+            unsafe { gfx_cells(self, x, y, w, h, c) }
+        }
+    }
+    /// A sample of the interface at another size: `draw` gets a surface at `percent` over pixels of its own, of
+    /// `w * h` logical pixels of that size, and the result is copied one for one with its top left corner at
+    /// (x, y). A size that cannot be unpacked (no memory) is drawn at this surface's own size instead: drawing
+    /// with it anyway would end the program. `version` as in `blit`.
+    pub fn sample(&mut self, x: i32, y: i32, w: i32, h: i32, percent: i32, version: u32, draw: impl FnOnce(&mut Surface)) {
+        if !self.record(18, &[x, y, w, h, percent, version as i32]) || w <= 0 || h <= 0 {
+            return;
+        }
+        let percent = if crate::win::prepare_scale(percent) { percent } else { self.percent() };
+        let real = |v| unsafe { gfx_px(v, percent) };
+        let (rw, rh) = (real(w), real(h));
+        let mut pixels = alloc::vec::Vec::new();
+        if pixels.try_reserve_exact((rw * rh) as usize).is_err() {
+            return;
+        }
+        pixels.resize((rw * rh) as usize, 0);
+        let mut s = Surface::over(&mut pixels, rw, rh);
+        s.set_scale(percent);
+        (s.w, s.h) = (w, h);
+        draw(&mut s);
+        let (ox, oy) = (self.to_real(x), self.to_real(y));
+        for row in oy.max(self.cy0).max(0)..(oy + rh).min(self.cy1).min(self.ph) {
+            let (x0, x1) = (ox.max(self.cx0).max(0), (ox + rw).min(self.cx1).min(self.pw));
+            if x1 <= x0 {
+                return;
             }
+            let from = ((row - oy) * rw + x0 - ox) as usize;
+            // row and x0..x1 are inside the surface (checked above)
+            let to = unsafe { core::slice::from_raw_parts_mut(self.px.add((row * self.stride + x0) as usize), (x1 - x0) as usize) };
+            to.copy_from_slice(&pixels[from..from + to.len()]);
         }
     }
     pub fn clear(&mut self, c: Color) {
@@ -354,9 +459,13 @@ impl Surface {
         if !self.record(15, &[x, y, w, h, version as i32]) || w <= 0 || h <= 0 || pixels.len() < w as usize * h as usize {
             return;
         }
-        let (cx0, cy0, cx1, cy1) = self.clip_edges();
-        let (x0, x1) = (x.max(cx0).max(0), (x + w).min(cx1).min(self.w));
-        for row in y.max(cy0).max(0)..(y + h).min(cy1).min(self.h) {
+        if self.scaled() {
+            // the picture's pixels are logical ones: each real pixel takes the nearest
+            return self.stretched(x, y, w, h, |sy, out| out.copy_from_slice(&pixels[sy as usize * w as usize..][..w as usize]));
+        }
+        let (cx0, cy0, cx1, cy1) = (self.cx0, self.cy0, self.cx1, self.cy1);
+        let (x0, x1) = (x.max(cx0).max(0), (x + w).min(cx1).min(self.pw));
+        for row in y.max(cy0).max(0)..(y + h).min(cy1).min(self.ph) {
             if x1 <= x0 {
                 return;
             }
@@ -374,15 +483,42 @@ impl Surface {
         if !self.record(16, &[x, y, w, h, version as i32]) || w <= 0 || h <= 0 {
             return;
         }
-        let (cx0, cy0, cx1, cy1) = self.clip_edges();
-        let (x0, x1) = (x.max(cx0).max(0), (x + w).min(cx1).min(self.w));
-        for line in y.max(cy0).max(0)..(y + h).min(cy1).min(self.h) {
+        if self.scaled() {
+            return self.stretched(x, y, w, h, |sy, out| row(sy, 0, out));
+        }
+        let (cx0, cy0, cx1, cy1) = (self.cx0, self.cy0, self.cx1, self.cy1);
+        let (x0, x1) = (x.max(cx0).max(0), (x + w).min(cx1).min(self.pw));
+        for line in y.max(cy0).max(0)..(y + h).min(cy1).min(self.ph) {
             if x1 <= x0 {
                 return;
             }
             // line and x0..x1 are inside the surface (checked above)
             let to = unsafe { core::slice::from_raw_parts_mut(self.px.add((line * self.stride + x0) as usize), (x1 - x0) as usize) };
             row(line - y, x0 - x, to);
+        }
+    }
+    /// A picture of `w * h` logical pixels, given row by row by `source`, into the real pixels of its rectangle.
+    fn stretched(&mut self, x: i32, y: i32, w: i32, h: i32, mut source: impl FnMut(i32, &mut [u32])) {
+        let (ox, oy) = (self.to_real(x), self.to_real(y));
+        let (rw, rh) = (self.to_real(x + w) - ox, self.to_real(y + h) - oy);
+        let (x0, x1) = (ox.max(self.cx0).max(0), (ox + rw).min(self.cx1).min(self.pw));
+        let mut line = alloc::vec::Vec::new();
+        if x1 <= x0 || rh <= 0 || line.try_reserve_exact(w as usize).is_err() {
+            return;
+        }
+        line.resize(w as usize, 0);
+        let mut held = -1;
+        for row in oy.max(self.cy0).max(0)..(oy + rh).min(self.cy1).min(self.ph) {
+            let sy = ((row - oy) as i64 * h as i64 / rh as i64) as i32;
+            if sy != held {
+                source(sy, &mut line);
+                held = sy;
+            }
+            // row and x0..x1 are inside the surface (checked above)
+            let to = unsafe { core::slice::from_raw_parts_mut(self.px.add((row * self.stride + x0) as usize), (x1 - x0) as usize) };
+            for (i, p) in to.iter_mut().enumerate() {
+                *p = line[((x0 - ox) as i64 + i as i64) as usize * w as usize / rw as usize];
+            }
         }
     }
     /// A filled circle.

@@ -51,7 +51,7 @@ enum sbx_perm {
 /* Restricted permissions: only an app of the OS vendor (APP_ORIGIN_FIRST_PARTY) or the system may hold them,
  * and only if its manifest declares them. A third-party app is never asked about them and never granted them,
  * whatever its manifest says. */
-#define SBX_RESTRICTED (SBX_BIT(SBX_SCREEN) | SBX_BIT(SBX_INPUT) | SBX_BIT(SBX_DEV_INSTALL))
+#define SBX_RESTRICTED (SBX_BIT(SBX_INPUT) | SBX_BIT(SBX_DEV_INSTALL))
 /* A question about one port (SBX_NET_LISTEN): which, and whether any source may connect. 0: no port. */
 #define SBX_PORT_DETAIL(port, proto, any) ((uint32_t)(port) | (uint32_t)(proto) << 16 | (uint32_t)((any) != 0) << 24)
 #define SBX_DETAIL_PORT(d)   ((uint16_t)(d))
@@ -152,12 +152,20 @@ bool sbx_jit_listed_dep(const char *app_text, size_t app_len, const char *lib_te
 bool sbx_package_path(const char *abs, const char *id);
 /* The name of the helper if abs is directly in the libexec/ folder of package `id`, or NULL */
 const char *sbx_package_helper(const char *abs, const char *id);
+/* The id of the package whose folder abs is or lies in, written to id (max bytes). Says nothing about whether
+ * such a package is installed. */
+bool   sbx_package_of(const char *abs, char *id, size_t max);
 
 /* ---- folders: the one place that knows where a user's folders are ----
  * SBX_DIR_OWN is the app's private data folder, <home>/.appdata/<id> (what the loader passes as C3_APPDATA):
  * per user, always readable and writable by that app, closed to other apps. The others are the folders the
  * Documents, Downloads and Desktop permissions open. Length of the path, or -1 (no home, bad id, too long). */
-enum { SBX_DIR_OWN, SBX_DIR_DOCUMENTS, SBX_DIR_DOWNLOADS, SBX_DIR_DESKTOP };
+enum { SBX_DIR_OWN, SBX_DIR_DOCUMENTS, SBX_DIR_DOWNLOADS, SBX_DIR_DESKTOP, SBX_DIR_DEVELOPER };
+
+/* ---- the developer's tools (docs/sandbox-design.md, "Developer tools") ----
+ * A process with the developer mark (proc_is_developer()) is one app, whatever program it runs. */
+#define SBX_DEV_ID        "dev-tools"           /* no package may have it: "dev-" is reserved (pkg_id_reserved) */
+#define SBX_DEV_SWITCH_ID "developer:switch"    /* a record of the grant store, no app: that user's switch is on */
 #define SBX_APPDATA_NAME ".appdata"
 #define SBX_TRASH_NAME   ".trash"              /* <home>/.trash: closed to every sandboxed app */
 #define SBX_TRASH_VOLUME_PREFIX ".Trash-"      /* <mount>/.Trash-<uid> on other volumes: closed too */
@@ -200,6 +208,7 @@ bool   sbx_rule_may(const struct sbx_caller *c);
  * A locked screen refuses unless `even_locked` (it may be seen, never be typed into) */
 bool   sbx_rule_remote(int uid, const struct sbx_screen_state *s, bool even_locked);
 bool   sbx_rule_screenshot(const struct sbx_caller *c, const struct sbx_screen_state *s);
+bool   sbx_rule_capture(const struct sbx_caller *c, const struct sbx_screen_state *s);
 bool   sbx_rule_inject(const struct sbx_caller *c, const struct sbx_screen_state *s);
 
 int    sbx_core_register(const char *id, const char *name, const char *cmd, const struct sbx_manifest *m, bool from_system_image);
@@ -233,11 +242,26 @@ int    sbx_core_clear_user(int uid);                       /* every answer of th
 typedef void (*sbx_core_change_fn)(const char *id, int uid, uint32_t was_granted, uint32_t now_granted);
 void   sbx_core_on_change(sbx_core_change_fn fn);
 void   sbx_core_change_room(int n);
+/* The optional codecs (docs/codecs.md): closed to every sandboxed app, whatever was granted, but for SBX_CODEC_LIBS */
+#define SBX_CODEC_ROOT "/data/codecs"
+/* The optional codec libraries in it: read like the system's libraries. The rest of SBX_CODEC_ROOT stays closed */
+#define SBX_CODEC_LIBS SBX_CODEC_ROOT "/ffmpeg63/lib"
+/* The library folder of the codec folder that the system program `exe` (/system/apps/<name>) may read although it
+ * was started without the files right, NULL for every other program. The caller has to know that the process was
+ * loaded from the system image. */
+const char *sbx_codec_folder(const char *exe);
+/* Is abs that folder or in it? The caller checks sbx_system_trusted() too. */
+bool   sbx_codec_path(const char *exe, const char *abs);
+
 /* Which permission does a file access need? */
 #define SBX_PATH_OK     (-1)   /* no permission needed (own folder, /proc, ...) or already granted */
 #define SBX_PATH_NEVER  (-2)   /* never, whatever was granted (the grant store, the keychain vault) */
 #define SBX_VAULT_PATH  "/data/keyapp"     /* the keychain app's vault: closed to every sandboxed app */
 bool   sbx_core_closed(const char *id, const char *abs, const char *home);               /* no grant opens it */
+/* Is abs (resolved) a folder above the app's data folder of this user or above its program folder? Strictly
+ * above: not the folder itself. Such a folder may be stat()ed and nothing else. */
+bool   sbx_core_ancestor(int app, const char *abs, const char *home);
+bool   sbx_core_drop_closed(const char *id, const char *abs, const char *home);          /* nor a drop hands over */
 int    sbx_core_path(int app, int uid, const char *abs, const char *home, bool write);     /* SBX_PATH_* or the permission to ask for */
 /* What every program may read without a permission: shared libraries and the files the C library reads at start
  * (docs/sandbox-design.md, "System libraries"). `abs` is absolute and normalized. sbx_system_trusted() says
@@ -250,8 +274,26 @@ bool   sbx_system_trusted(const char *abs, sbx_look_fn look, void *ctx);
 /* May the app read abs because it is one of the system's graphics driver descriptions (the Vulkan loader's
  * /usr/share/vulkan/icd.d) and the app may use the GPU now? The caller checks sbx_system_trusted() too. */
 bool   sbx_core_gpu_file(int app, int uid, const char *abs);
+/* May the app read abs because it is /etc/resolv.conf (the DNS servers, for programs that resolve names by
+ * themselves) and the app declares the network permission, not refused? The caller checks sbx_system_trusted(). */
+bool   sbx_core_net_file(int app, int uid, const char *abs);
+/* Names of files, for a program in the sandbox (docs/sandbox-design.md, "Second names of a file"). own is its data
+ * folder, without a slash at the end; from and to are resolved paths. */
+bool   sbx_core_link_ok(const char *from, const char *to, const char *own);
+/* May it rename from to `to`? dir: from is a folder; nlink: the names of from (0 = unknown or not there). */
+bool   sbx_core_move_ok(const char *from, const char *to, const char *own, bool dir, unsigned nlink);
+/* A marked process's path rule, which replaces sbx_core_path(): SBX_PATH_OK or SBX_PATH_NEVER, never a
+ * question. home/Developer is its own, for files of user `uid` or root; of the system it reads what is root's
+ * alone (both looked up with `look`). */
+int    sbx_core_dev_path(const char *abs, int uid, const char *home, bool write, sbx_look_fn look, void *ctx);
+bool   sbx_core_dev_ancestor(const char *abs, const char *home);     /* a folder above home/Developer: may be stat'ed */
+/* The per-user Developer switch. Root never has it. 0, or -1 (bad user, or SBX_DEV_USERS have it already). */
+bool   sbx_core_developer(int uid);
+int    sbx_core_set_developer(int uid, bool on);
 /* Grant store image: header + one record per (user, app) that has a decision. */
-#define SBX_STORE_MAX   (16 + SBX_MAX_GRANTS * 48)
+#define SBX_DEV_USERS   8                  /* users who can have the Developer switch on at the same time */
+#define SBX_STORE_RECS  (SBX_MAX_GRANTS + SBX_DEV_USERS)
+#define SBX_STORE_MAX   (16 + SBX_STORE_RECS * 48)
 struct sbx_store_rec { char id[32]; uint32_t granted, decided; uint16_t uid; };
 size_t sbx_core_snapshot(struct sbx_store_rec *out, size_t max);   /* the records to save, copied as they are (quick) */
 size_t sbx_core_format(const struct sbx_store_rec *recs, size_t count, uint8_t *buf, size_t max);  /* the image: bytes, or 0 */
@@ -347,11 +389,19 @@ typedef void (*sbx_change_fn)(const char *app_id, int uid, int perm, bool allowe
 int  sbx_on_change(sbx_change_fn cb);
 int  sbx_app_count(void);
 int  sbx_app_info(int index, int uid, struct sbx_app_info *out);   /* with that user's grants; 0, or -1 past the end; an empty slot has id[0] == 0 */
+int  sbx_own_dir(char *out, int max);                      /* the same folder, not created: for the rules below */
 int  sbx_app_dir(char *out, int max);                      /* [app] data folder of the calling app, created if missing; length, or -1 */
 int  sbx_home(char *out, int max);                         /* [app] home folder of the user running the caller */
 /* Remote development: may the remote user `uid` see the screen (what = SBX_SCREEN) or send input (SBX_INPUT)?
  * False unless the "Remote development" switch is on and `uid` is signed in on the unlocked screen. */
 bool sbx_remote_allowed(int uid, int what);
+/* The Developer switch (kernel only). Off needs nobody's word; on goes through sbx_developer_on(), which uses up
+ * an administrator's consent. Both save: 0, or a negative error. */
+int  sbx_set_developer(int uid, bool on);
+int  sbx_developer_on(void);
+/* [kernel] Where the calling process may give a file a second name: its data folder, or for a developer tool
+ * <home>/Developer. Length, or -1. */
+int  sbx_link_dir(char *out, int max);
 bool win_caller_is_system(void);                           /* for the display server: is the caller the system (not sandboxed)? */
 bool win_inject_allowed(int caller_uid);                   /* for the display server: may this caller inject input events? */
 bool win_screenshot_allowed(int caller_uid);               /* ... take a screenshot? (also behind a locked screen: the display
@@ -379,6 +429,9 @@ void sbx_prompt_answer(uint32_t serial, int allow);        /* [app] allow: 1 yes
 #define C3_sbx_prompt_answer 0x1058 /* (serial, answer): the prompt service only */
 #define C3_sbx_info         0x1059  /* (what, char *out, max | serial): SBX_INFO_* below */
 #define C3_sbx_reset_all    0x105A  /* (): forget every answer of the calling user, for all apps; System Settings only */
+#define C3_sbx_developer    0x105F  /* (op): SBX_DEV_*. GET: 1 if the caller's user has the switch on; ON (after an
+                                       administrator's consent to "developer-on") and OFF: System Settings only */
+enum { SBX_DEV_GET, SBX_DEV_ON, SBX_DEV_OFF };
 enum { SBX_INFO_SELF = 0,           /* 1 if the caller is sandboxed, 0 if it is a system app */
        SBX_INFO_VERSION,            /* changes whenever a grant or the app table changes */
        SBX_INFO_APP_DIR,            /* out: the caller's data folder (created if missing); -ENOENT if it has none */
@@ -388,6 +441,8 @@ enum { SBX_INFO_SELF = 0,           /* 1 if the caller is sandboxed, 0 if it is 
 int  sbx_status(int perm);                                 /* the caller's own standing, without asking */
 int  sbx_apps(struct sbx_app_info *out, int max);          /* the app table; number of slots */
 int  sbx_set_id(const char *app_id, int perm, int state);  /* SBX_DENY, SBX_ALLOW or SBX_ASK */
+int  sbx_developer(void);                                  /* 1: the caller's user has the Developer switch on */
+int  sbx_developer_set(bool on);                           /* System Settings; on: ask admin_request("developer-on") first */
 int  sbx_reset_all(void);
 int  sbx_reset_id(const char *app_id);
 #define SBX_APP_SETTINGS "prefs"    /* the system app that may change grants */
