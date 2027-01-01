@@ -114,14 +114,17 @@ def new(directory, app_id=None, name=None, template="minimal"):
         rel = os.path.relpath(folder, source)
         os.makedirs(os.path.join(directory, rel), exist_ok=True)
         for file in files:
-            with open(os.path.join(folder, file), encoding="utf-8") as f:
-                text = f.read()
-            for placeholder, value in values.items():
-                text = text.replace(placeholder, value)
+            with open(os.path.join(folder, file), "rb") as f:
+                data = f.read()
+            if not file.endswith(".png"):                   # the icon is copied as it is
+                text = data.decode("utf-8")
+                for placeholder, value in values.items():
+                    text = text.replace(placeholder, value)
+                data = text.encode("utf-8")
             # a template cannot contain a file named .gitignore that git itself would obey
             out = os.path.normpath(os.path.join(directory, rel, ".gitignore" if file == "gitignore" else file))
-            with open(out, "w", encoding="utf-8") as f:
-                f.write(text)
+            with open(out, "wb") as f:
+                f.write(data)
             created.append(os.path.relpath(out, directory))
     return {"dir": directory, "id": app_id, "name": name, "template": template, "files": sorted(created),
             "next": "cd %s && %s run" % (directory, TOOL)}

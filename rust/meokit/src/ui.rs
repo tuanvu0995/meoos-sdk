@@ -53,6 +53,7 @@ pub use crate::layoutmodel::Size;
 pub use area::{Area, Track};
 pub use dragdrop::{DragKind, DragOp, DragOver, DragWord, DropItem, DropKinds, Dropped, Lit};
 pub use scroll::ScrollView;
+use scroll::wheel_px;
 
 // ---- window system types (win.h) ----
 #[repr(C)]
@@ -487,6 +488,7 @@ struct Held {
     ch: Option<u32>,
     key: Option<Key>,
     scroll: i32,
+    scroll_px: i32,
 }
 
 /// The list of an open dropdown. It is drawn at the end of the frame, over everything else, and takes the
@@ -610,7 +612,9 @@ pub struct Ui {
     text_menu_pick: Option<(u32, usize)>,
     /// The Edit commands of the menu bar (`ui/edit_commands.rs`).
     edit: edit_commands::EditLink,
+    /// The wheel since the last frame in steps (positive = up), and from a trackpad in pixels as well.
     scroll: i32,
+    scroll_px: i32,
     close_req: bool,
     /// The argument this frame brought from a second launch of the app, and the caller's directory.
     open_req: crate::owner::OpenQueue<(Vec<String>, String)>,
@@ -784,7 +788,7 @@ impl Ui {
         self.open_req.begin_frame();
         if self.modal_prev {
             // a dialog is open: the widgets under it see no input this frame
-            self.held = Some(Held { mouse: self.mouse, pressed: self.pressed, released: self.released, double: self.double, right_pressed: self.right_pressed, ch: self.ch, key: self.key, scroll: self.scroll });
+            self.held = Some(Held { mouse: self.mouse, pressed: self.pressed, released: self.released, double: self.double, right_pressed: self.right_pressed, ch: self.ch, key: self.key, scroll: self.scroll, scroll_px: self.scroll_px });
             self.mouse = (-1, -1);
             self.pressed = false;
             self.released = false;
@@ -794,6 +798,7 @@ impl Ui {
             self.ch = None;
             self.key = None;
             self.scroll = 0;
+            self.scroll_px = 0;
         }
         self.text_mode = 0;
         self.shape = Default::default();
@@ -854,6 +859,7 @@ impl Ui {
             self.ch = h.ch;
             self.key = h.key;
             self.scroll = h.scroll;
+            self.scroll_px = h.scroll_px;
         } else if !self.modal_prev {
             // first frame: the event that opened the dialog must not also act inside it
             self.pressed = false;
@@ -907,6 +913,7 @@ impl Ui {
         self.more_chars.clear();
         self.key = None;
         self.scroll = 0;
+        self.scroll_px = 0;
         self.raw = (0, 0);
         self.close_req = false;
         if self.open_req.end_frame() {
@@ -1028,7 +1035,7 @@ impl Ui {
                     self.middle_click = self.middle_down.take();
                 }
             }
-            EV_SCROLL => (self.scroll, self.scroll_mods) = (e.y, e.mods),
+            EV_SCROLL => (self.scroll, self.scroll_px, self.scroll_mods) = (e.y, e.x, e.mods),
             EV_CLOSE => {
                 self.close_reason = match e.key {
                     1 => CloseReason::SignOut,
@@ -1429,6 +1436,10 @@ impl Ui {
     /// For apps that handle the keyboard themselves but still take text (a terminal, a custom editor):
     /// call every frame while your text area has the focus to let input methods work on it.
     /// The built-in text widgets do this on their own. `password` bypasses input methods.
+    pub(crate) fn set_text_mode(&mut self, mode: u8) {
+        self.text_mode = mode;
+    }
+
     pub fn text_input_active(&mut self, password: bool) {
         self.text_mode = if password { 2 } else { 1 };
     }
@@ -1461,6 +1472,11 @@ impl Ui {
     pub fn pointer_is_relative(&self) -> bool {
         let info = unsafe { win_pointer_info(self.win) };
         info > 0 && info & 1 != 0
+    }
+    /// Is an Apple keyboard attached? Only then does `keyboard.fn_keys` do anything.
+    pub fn has_apple_keyboard(&self) -> bool {
+        let info = unsafe { win_pointer_info(self.win) };
+        info > 0 && info & 4 != 0
     }
 
     // ------------------------------------------------------------------ layout
@@ -1688,7 +1704,7 @@ impl Ui {
     /// Press/release tracking shared by everything that behaves like a button: the widget is a Tab
     /// stop and Enter or Space press it while it has the focus. Returns (hover, held down, clicked).
     /// Draw the focus ring with `ring` once the widget is drawn.
-    fn click_area(&mut self, id: u32, r: &Rect, enabled: bool) -> (bool, bool, bool) {
+    pub(crate) fn click_area(&mut self, id: u32, r: &Rect, enabled: bool) -> (bool, bool, bool) {
         let (hover, down, clicked) = self.press_area(id, r, enabled);
         self.ring = enabled && self.focusable(id);
         (hover, down, clicked || (enabled && self.key_activate(id)))
@@ -1714,7 +1730,7 @@ impl Ui {
     }
 
     /// `ring` for a square widget (a row, a tab, a tile).
-    fn ring_square(&mut self, r: &Rect, on_accent_bg: bool) {
+    pub(crate) fn ring_square(&mut self, r: &Rect, on_accent_bg: bool) {
         if core::mem::take(&mut self.ring) {
             self.focus_ring(r, RADIUS_NONE, on_accent_bg);
         }
@@ -1874,7 +1890,7 @@ impl Ui {
         if max_scroll > 0 {
             sy = self.sb_input(id, &area, sy, max_scroll, total as i32 * row_h).0;
             if self.hovered(&body) {
-                sy -= self.take_wheel(max_scroll) * row_h;
+                sy -= self.take_wheel(max_scroll, row_h);
             }
             if self.focusable(id) {
                 match self.widget_key() {
@@ -2428,8 +2444,8 @@ impl Ui {
         let (nsy, on_bar) = self.sb_input(id, &body, sy, max_scroll, total);
         sy = nsy;
         let hover = self.hovered(&outer);
-        if hover && self.scroll != 0 {
-            sy -= self.take_wheel(max_scroll) * row_h * 3;
+        if hover && self.wheeled() {
+            sy -= self.take_wheel(max_scroll, row_h * 3);
         }
         let (mx, my) = self.mouse;
         let row_at = |my: i32, sy: i32| scrollmodel::row_at(my - body.y, body.h, sy, row_h, rows.len());
@@ -3028,8 +3044,8 @@ impl Ui {
         let max_scroll = (total - sh).max(0);
         let was = self.state(widget).sy;
         let (mut off, on_bar) = self.sb_input(widget, &area, was, max_scroll, total);
-        if self.hovered(&area) && self.scroll != 0 {
-            off -= self.take_wheel(max_scroll) * ROW_H * 3;
+        if self.hovered(&area) && self.wheeled() {
+            off -= self.take_wheel(max_scroll, ROW_H * 3);
         }
         off += self.drag_scroll(role, area, max_scroll, ROW_H / 2);
         if moved && max_scroll > 0 {
@@ -3545,7 +3561,7 @@ impl Ui {
         let (mut sy, on_bar) = self.sb_input(d.id, &body, d.sy, max_scroll, n * MENU_ROW_H);
         self.pressed = was_pressed;
         if let Some(h) = &held {
-            sy -= h.scroll * MENU_ROW_H;
+            sy -= wheel_px(h.scroll, h.scroll_px, MENU_ROW_H);
         }
         sy = sy.clamp(0, max_scroll);
         let row_w = if max_scroll > 0 { body.w - SCROLL_W } else { body.w };
@@ -3907,8 +3923,8 @@ impl Ui {
         let (nsy, on_bar) = self.sb_input(id, &r, sy, max_scroll, total);
         sy = nsy;
         let hover = self.hovered(&outer);
-        if hover && self.scroll != 0 {
-            sy -= self.take_wheel(max_scroll) * ROW_H * 3;
+        if hover && self.wheeled() {
+            sy -= self.take_wheel(max_scroll, ROW_H * 3);
         }
         let role = self.dnd.role();
         sy += self.drag_scroll(role, r, max_scroll, ROW_H / 2);
@@ -4043,8 +4059,8 @@ impl Ui {
         let (nsy, on_bar) = self.sb_input(id, &r, sy, max_scroll, total);
         sy = nsy;
         let hover = self.hovered(&r);
-        if hover && self.scroll != 0 {
-            sy -= self.scroll * row_h;
+        if hover && self.wheeled() {
+            sy -= wheel_px(self.scroll, self.scroll_px, row_h);
         }
         if hover && self.pressed && !on_bar {
             self.focus = id;
@@ -4454,9 +4470,9 @@ impl Ui {
             ed.cursor.pos = pos_at(ed, &rows, self.mouse.0, self.mouse.1);
             ed.reveal = true;
         }
-        if hover && self.scroll != 0 {
+        if hover && self.wheeled() {
             let fast = if multi && self.scroll_mods & MOD_ALT != 0 { 5 } else { 1 };
-            ed.scroll_y -= self.take_wheel(max_scroll) * lh * 3 * fast;
+            ed.scroll_y -= self.take_wheel(max_scroll, lh * 3) * fast;
         }
         let focused = self.focus == id;
         if focused {
@@ -5897,6 +5913,7 @@ impl Window {
             press_mods: 0,
             release_mods: 0,
             scroll_mods: 0,
+            scroll_px: 0,
             triple: false,
             double_at: None,
             text_drag: None,

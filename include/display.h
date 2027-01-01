@@ -178,11 +178,16 @@ struct display_native {
     /* Page flips, set or only asked for, and the vertical blanks and lost flips counted so far (each may be NULL).
      * False: not the state asked for, or the driver does not have the screen. NULL: it has no flips. */
     bool (*flips)(bool set, bool on, uint32_t *frames, uint32_t *lost);
+    /* The panel's brightness in percent, set (0..100) or only read (-1); -1: no control. NULL: it has none. */
+    int (*brightness)(int percent);
 };
 /* From the driver's start function. The first one stays; false for any other. */
 bool display_native_register(const struct display_native *driver);
 /* The driver's flips(); false without a driver */
 bool display_native_flips(bool set, bool on, uint32_t *frames, uint32_t *lost);
+/* The screen's brightness in percent: set (0..100, the driver keeps a minimum) or only read (-1). Returns the
+ * brightness now, or -1 when no driver controls it. */
+int  display_brightness(int percent);
 /* A module faulted: if the native driver is in this memory, it is not called again and the screen keeps the picture
  * it has. From the trap handler. */
 void display_module_lost(const void *start, size_t size);

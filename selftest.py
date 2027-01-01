@@ -130,7 +130,7 @@ def main():
         app = os.path.join(work, "t-" + template)
         shutil.rmtree(app, ignore_errors=True)
         code, r = meoapp("new", app, "--template", template)
-        check("%s: new" % template, code == 0 and {"AGENTS.md", "README.md", ".gitignore", "icon.txt"} <= set(r.get("files", [])), r)
+        check("%s: new" % template, code == 0 and {"AGENTS.md", "README.md", ".gitignore", "icon.png"} <= set(r.get("files", [])), r)
         drive(template, app, steps)
 
     keep_disk(os.path.join(work, "t-files"))

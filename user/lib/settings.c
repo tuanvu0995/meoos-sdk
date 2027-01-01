@@ -97,4 +97,7 @@ int user_set_picture_image(const char *name, const uint32_t *pixels) { return SC
 int user_set_picture(const char *name, int id) { return SC3(C3_sys_ctl, C3_SYS_USER_PICTURE, name, id) < 0 ? -1 : 0; }
 int user_set_admin(const char *name, bool on) { return SC3(C3_sys_ctl, C3_SYS_USER_ADMIN, name, on) < 0 ? -1 : 0; }
 void time_zone_reload(void) { SC1(C3_sys_ctl, C3_SYS_TZ_RELOAD); }
+int time_sync_state(void) { return (int)SC2(C3_sys_ctl, C3_SYS_TIME_SYNC, 0); }
+void time_sync_now(void) { SC2(C3_sys_ctl, C3_SYS_TIME_SYNC, 1); }
+int time_server_set(const char *server) { return SC2(C3_sys_ctl, C3_SYS_TIME_SERVER, server) < 0 ? -1 : 0; }
 int sys_tz_table(void *buf, int max) { return (int)SC2(C3_tz_table, buf, max); }
