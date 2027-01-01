@@ -132,6 +132,18 @@ mod tests {
         q.iter().copied().filter(|e| !matches!(e, Ev::Move(_))).collect()
     }
 
+    #[test]
+    fn a_notice_is_heard_once() {
+        let mut n = Notice::default();
+        assert!(!n.take());
+        n.raise();
+        n.raise(); // two events before the app asked
+        assert!(n.take());
+        assert!(!n.take());
+        n.raise();
+        assert!(n.take());
+    }
+
     const BS: u32 = 0x100;
     const ENTER: u32 = 0x102;
 

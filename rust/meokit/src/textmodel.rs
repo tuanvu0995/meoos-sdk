@@ -3,8 +3,13 @@
 //! key presses to edits. No drawing and no system calls, so it is tested on the host
 //! (`tools/test-input.sh`). Positions are byte offsets that always sit on char boundaries.
 
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+#[path = "textmodel/multi.rs"]
+pub mod multi; // several carets, and the commands on whole lines
 
 /// The Shift bit of `Key::mods`.
 ///
@@ -18,6 +23,11 @@ pub const MOD_CTRL: u8 = 2;
 ///
 /// SDK: stable (window)
 pub const MOD_ALT: u8 = 4;
+/// The Leader key, the system's own modifier. With a printable key `MOD_CTRL` is set too, so a `MOD_CTRL`
+/// shortcut answers to Leader without asking for this bit.
+///
+/// SDK: stable (window)
+pub const MOD_LEADER: u8 = 8;
 /// The bits of an event's `mods` byte that are modifier keys. The higher bits are reserved for flags
 /// about the event (they are not modifiers): code that asks "no modifier held?" must mask with this and
 /// never compare the whole byte. Mirrors the window system's modifier mask.
@@ -41,6 +51,8 @@ pub mod key {
     pub const PGUP: u32 = 0x10B;
     pub const PGDN: u32 = 0x10C;
     pub const INSERT: u32 = 0x10D;
+    /// Sent by the system, not by a key: paste the clipboard here.
+    pub const PASTE: u32 = 0x130;
     /// F1; F2..F12 follow (`F1 + 1` ..).
     pub const F1: u32 = 0x120;
 }
@@ -139,7 +151,7 @@ pub fn line_end(s: &str, pos: usize) -> usize {
     s[pos..].find('\n').map(|i| pos + i).unwrap_or(s.len())
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
@@ -335,6 +347,18 @@ struct Edit {
     inserted: String,
     before: Cursor,
     after: Cursor,
+    /// A step of several pieces at once (`multi`); the fields above are then empty.
+    batch: Option<Box<multi::Batch>>,
+}
+
+impl Edit {
+    fn of_batch(batch: multi::Batch) -> Edit {
+        Edit { at: 0, removed: String::new(), inserted: String::new(), before: Cursor::default(), after: Cursor::default(), batch: Some(Box::new(batch)) }
+    }
+    /// The bytes of text it holds.
+    fn size(&self) -> usize {
+        self.removed.len() + self.inserted.len() + self.batch.as_ref().map_or(0, |b| b.bytes())
+    }
 }
 
 /// Where the lines of a text start, kept up to date by the editing functions, so that drawing does not have
@@ -416,6 +440,45 @@ pub struct History {
     cap: usize,        // secret: the most bytes the text may have
     copy_ttl_ms: u32,  // secret editor: how long a copied selection stays on the clipboard (0 = no copying)
     refused: bool,     // secret: the last paste did not fit and was not taken
+    restored: Option<Vec<Cursor>>, // the carets an undo or redo of several pieces brought back
+    changed: Option<(usize, usize)>, // the bytes changed since `take_changed`, as they stand now
+    indent: Option<Rc<Indent>>,
+}
+
+/// How a language indents (`language.conf`).
+#[derive(Default)]
+pub struct Indent {
+    /// One step: spaces or a tab.
+    pub unit: String,
+    /// A line that ends in one of these indents the next one.
+    pub after: Vec<String>,
+    /// The closing brackets: typed on a line of indentation alone, one takes a step back.
+    pub closers: Vec<char>,
+}
+
+impl Indent {
+    /// What follows the line break after `before` (the text of the line up to there): its indentation, and one
+    /// step more after an opening.
+    fn next_line(rule: Option<&Indent>, before: &str) -> String {
+        let mut ins = String::from("\n");
+        ins.extend(before.chars().take_while(|c| *c == ' ' || *c == '\t'));
+        if let Some(rule) = rule {
+            let end = before.trim_end();
+            if rule.after.iter().any(|a| end.ends_with(a.as_str())) {
+                ins.push_str(&rule.unit);
+            }
+        }
+        ins
+    }
+
+    /// Where the text replaced by typing `ch` at `pos` starts: one step before `pos` for a closing bracket on a
+    /// line of indentation alone, else `pos`.
+    fn outdented(rule: Option<&Indent>, s: &str, pos: usize, ch: char) -> usize {
+        let Some(rule) = rule.filter(|r| r.closers.contains(&ch)) else { return pos };
+        let before = &s[line_start(s, pos)..pos];
+        let blank = !before.is_empty() && before.bytes().all(|b| b == b' ' || b == b'\t');
+        if blank && before.ends_with(rule.unit.as_str()) { pos - rule.unit.len() } else { pos }
+    }
 }
 
 const HISTORY_STEPS: usize = 200;
@@ -423,7 +486,7 @@ const HISTORY_BYTES: usize = 512 * 1024;
 
 impl Default for History {
     fn default() -> Self {
-        History { undo: Vec::new(), redo: Vec::new(), lines: Lines::default(), short: false, open: None, len: usize::MAX, bytes: 0, secret: false, cap: PASSWORD_MAX, copy_ttl_ms: 0, refused: false }
+        History { undo: Vec::new(), redo: Vec::new(), lines: Lines::default(), short: false, open: None, len: usize::MAX, bytes: 0, secret: false, cap: PASSWORD_MAX, copy_ttl_ms: 0, refused: false, restored: None, changed: None, indent: None }
     }
 }
 
@@ -431,6 +494,7 @@ impl History {
     /// Forget everything about the text: it was replaced as a whole.
     pub fn clear(&mut self) {
         self.lines = Lines::default();
+        self.changed = None;
         self.forget_steps();
     }
     fn forget_steps(&mut self) {
@@ -470,6 +534,35 @@ impl History {
     pub fn set_copy_ttl(&mut self, ttl_ms: u32) {
         self.copy_ttl_ms = ttl_ms;
     }
+    /// Indent by the rules of a language; `None` for none.
+    pub fn set_indent(&mut self, rule: Option<Rc<Indent>>) {
+        self.indent = rule;
+    }
+    fn unit(&self) -> &str {
+        self.indent.as_deref().map_or("    ", |r| r.unit.as_str())
+    }
+    /// `removed` bytes at `at` became `added`: widen what is marked as changed.
+    fn touch(&mut self, at: usize, removed: usize, added: usize) {
+        if self.secret {
+            return;
+        }
+        let new = (at, at + added);
+        self.changed = Some(match self.changed {
+            None => new,
+            Some((lo, hi)) => {
+                let hi = if hi > at + removed { hi - removed + added } else { new.1 };
+                (lo.min(at), hi.max(new.1))
+            }
+        });
+    }
+    /// The bytes changed since the last call, as `(from, to)` in the text of now.
+    pub fn take_changed(&mut self) -> Option<(usize, usize)> {
+        self.changed.take()
+    }
+    /// The carets that the last undo or redo brought back (the primary one first), once.
+    pub fn take_carets(&mut self) -> Option<Vec<Cursor>> {
+        self.restored.take()
+    }
     /// End the current typing run: the next key starts a new undo step.
     pub fn seal(&mut self) {
         self.open = None;
@@ -488,7 +581,12 @@ impl History {
     /// Bring the line index to `s`; call it before `lines`. Built once, then kept by the editing functions.
     /// A secret's index is built anew each time: its texts are small and nothing of them is kept.
     pub fn sync_lines(&mut self, s: &str) -> bool {
-        !(self.secret || !self.lines.describes(s)) || self.lines.build(s)
+        if self.secret || !self.lines.describes(s) {
+            // swapped from outside: anything may have changed
+            self.touch(0, s.len(), s.len());
+            return self.lines.build(s);
+        }
+        true
     }
     /// Has an edit been refused for lack of memory since the last call? The text is as it was.
     pub fn take_short_of_memory(&mut self) -> bool {
@@ -510,6 +608,7 @@ impl History {
     fn splice(&mut self, s: &mut String, at: usize, removed: usize, with: &str) {
         let indexed = self.lines.describes(s);
         s.replace_range(at..at + removed, with);
+        self.touch(at, removed, with.len());
         if indexed {
             self.lines.edit(at, removed, with, s);
         }
@@ -517,7 +616,7 @@ impl History {
     fn trim(&mut self) {
         while self.undo.len() > HISTORY_STEPS || (self.bytes > HISTORY_BYTES && self.undo.len() > 1) {
             let e = self.undo.remove(0);
-            self.bytes -= e.removed.len() + e.inserted.len();
+            self.bytes -= e.size();
         }
     }
 }
@@ -552,11 +651,11 @@ fn replace(s: &mut String, c: &mut Cursor, h: &mut History, a: usize, b: usize, 
         }
     };
     let before = *c;
-    h.bytes -= h.redo.iter().map(|e| e.removed.len() + e.inserted.len()).sum::<usize>();
+    h.bytes -= h.redo.iter().map(Edit::size).sum::<usize>();
     h.redo.clear();
     let mut merged = false;
     if h.open == Some(kind) && (a == b || with.is_empty()) {
-        if let Some(last) = h.undo.last_mut() {
+        if let Some(last) = h.undo.last_mut().filter(|e| e.batch.is_none()) {
             if kind == Kind::Type && last.removed.is_empty() && last.at + last.inserted.len() == a {
                 let ws = |t: &str| t.chars().next_back().map(|ch| ch.is_whitespace()).unwrap_or(false);
                 // a new word after spaces starts a new step; a line break always does
@@ -576,7 +675,7 @@ fn replace(s: &mut String, c: &mut Cursor, h: &mut History, a: usize, b: usize, 
     }
     if !merged {
         h.bytes += (b - a) + with.len();
-        h.undo.push(Edit { at: a, removed, inserted, before, after: before });
+        h.undo.push(Edit { at: a, removed, inserted, before, after: before, batch: None });
     }
     h.splice(s, a, b - a, with);
     *c = Cursor::at(a + with.len());
@@ -591,6 +690,21 @@ fn replace(s: &mut String, c: &mut Cursor, h: &mut History, a: usize, b: usize, 
 pub fn undo(s: &mut String, c: &mut Cursor, h: &mut History) -> bool {
     h.check(s);
     h.open = None;
+    if h.undo.last().is_some_and(|e| e.batch.is_some()) {
+        let Some(e) = h.undo.pop() else { return false };
+        let done = e.batch.as_ref().is_some_and(|batch| multi::replay(s, h, batch, true));
+        if !done {
+            h.undo.push(e);
+            return false;
+        }
+        if let Some(first) = h.restored.as_ref().and_then(|v| v.first()) {
+            *c = *first;
+        }
+        h.len = s.len();
+        h.redo.push(e);
+        return true;
+    }
+    h.restored = None;
     if let Some(more) = h.undo.last().map(|e| e.removed.len().saturating_sub(e.inserted.len())) {
         if !h.make_room(s, more) {
             h.short = true;
@@ -612,6 +726,21 @@ pub fn undo(s: &mut String, c: &mut Cursor, h: &mut History) -> bool {
 pub fn redo(s: &mut String, c: &mut Cursor, h: &mut History) -> bool {
     h.check(s);
     h.open = None;
+    if h.redo.last().is_some_and(|e| e.batch.is_some()) {
+        let Some(e) = h.redo.pop() else { return false };
+        let done = e.batch.as_ref().is_some_and(|batch| multi::replay(s, h, batch, false));
+        if !done {
+            h.redo.push(e);
+            return false;
+        }
+        if let Some(first) = h.restored.as_ref().and_then(|v| v.first()) {
+            *c = *first;
+        }
+        h.len = s.len();
+        h.undo.push(e);
+        return true;
+    }
+    h.restored = None;
     if let Some(more) = h.redo.last().map(|e| e.inserted.len().saturating_sub(e.removed.len())) {
         if !h.make_room(s, more) {
             h.short = true;
@@ -639,7 +768,10 @@ pub fn insert(s: &mut String, c: &mut Cursor, h: &mut History, text: &str) {
 }
 
 fn type_text(s: &mut String, c: &mut Cursor, h: &mut History, text: &str) {
-    let (a, b) = c.selection().unwrap_or((c.pos, c.pos));
+    let (mut a, b) = c.selection().unwrap_or((c.pos, c.pos));
+    if let (true, Some(ch)) = (a == b, text.chars().next()) {
+        a = Indent::outdented(h.indent.as_deref(), s, a, ch);
+    }
     replace(s, c, h, a, b, text, if a == b { Kind::Type } else { Kind::Other });
 }
 
@@ -698,6 +830,99 @@ pub trait Clipboard {
     fn set_secret(&mut self, _text: &str, _ttl_ms: u32) -> bool {
         false
     }
+}
+
+/// A command of an Edit menu, for the text field that has the keyboard.
+///
+/// SDK: hidden
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditCommand {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Which of the commands are possible now. All false: no text field has the keyboard.
+///
+/// SDK: hidden
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct EditState {
+    pub undo: bool,
+    pub redo: bool,
+    pub cut: bool,
+    pub copy: bool,
+    pub paste: bool,
+    pub select_all: bool,
+}
+
+impl EditState {
+    pub fn allows(self, command: EditCommand) -> bool {
+        match command {
+            EditCommand::Undo => self.undo,
+            EditCommand::Redo => self.redo,
+            EditCommand::Cut => self.cut,
+            EditCommand::Copy => self.copy,
+            EditCommand::Paste => self.paste,
+            EditCommand::SelectAll => self.select_all,
+        }
+    }
+}
+
+/// What a text field is like, as far as the Edit commands care.
+#[derive(Clone, Copy)]
+pub struct EditFacts {
+    /// Some text is selected.
+    pub selection: bool,
+    /// The field holds no text.
+    pub empty: bool,
+    pub read_only: bool,
+    /// The clipboard has text.
+    pub clipboard: bool,
+}
+
+/// The one rule for what is possible, for the menu bar and the right-click menu alike. A password field
+/// never copies, cuts or undoes; a secret editor copies only with a time to live.
+pub fn edit_state(facts: EditFacts, h: &History, o: Opts) -> EditState {
+    let write = !facts.read_only;
+    let copy = facts.selection && !o.password && (!h.secret || h.copy_ttl_ms != 0);
+    EditState {
+        undo: write && !o.password && h.can_undo(),
+        redo: write && !o.password && h.can_redo(),
+        cut: write && copy,
+        copy,
+        paste: write && facts.clipboard,
+        select_all: !facts.empty,
+    }
+}
+
+/// Carry out a command on a field with one caret: what its shortcut and its menus do. True when the text
+/// changed.
+pub fn apply_edit(command: EditCommand, s: &mut String, c: &mut Cursor, h: &mut History, o: Opts, clip: &mut dyn Clipboard) -> bool {
+    if o.password {
+        h.forbid();
+    }
+    c.clamp(s);
+    let changed = match command {
+        EditCommand::Undo => undo(s, c, h),
+        EditCommand::Redo => redo(s, c, h),
+        EditCommand::Cut => cut(s, c, h, o, clip),
+        EditCommand::Copy => {
+            copy_selection(s, c, h, o, clip);
+            false
+        }
+        EditCommand::Paste => paste(s, c, h, o, clip),
+        EditCommand::SelectAll => {
+            select_all(s, c);
+            false
+        }
+    };
+    if !changed {
+        h.seal();
+    }
+    changed
 }
 
 #[derive(Clone, Copy, Default)]
@@ -867,12 +1092,13 @@ pub fn handle_key(s: &mut String, c: &mut Cursor, h: &mut History, k: Key, o: Op
             Moved
         }
         key::INSERT if shift => changed(paste(s, c, h, o, clip)),
+        key::PASTE => changed(paste(s, c, h, o, clip)),
         key::ENTER if ctrl => Ignored,
         key::ENTER if o.multiline => {
             // keep the indentation of the current line
             let ls = line_start(s, c.selection().map(|(a, _)| a).unwrap_or(c.pos));
-            let mut ins = String::from("\n");
-            ins.extend(s[ls..].chars().take_while(|ch| *ch == ' ' || *ch == '\t'));
+            let at = c.selection().map(|(a, _)| a).unwrap_or(c.pos);
+            let mut ins = Indent::next_line(h.indent.as_deref(), &s[ls..at]);
             insert(s, c, h, &ins);
             if h.secret {
                 wipe_password(&mut ins);
@@ -881,24 +1107,22 @@ pub fn handle_key(s: &mut String, c: &mut Cursor, h: &mut History, k: Key, o: Op
         }
         key::ENTER => Submit,
         key::TAB if o.multiline && !ctrl => {
-            insert(s, c, h, "    ");
+            let unit = String::from(h.unit());
+            insert(s, c, h, &unit);
             Changed
         }
-        code if ctrl => match (char::from_u32(code).unwrap_or('\0'), shift) {
-            ('a', false) => {
-                select_all(s, c);
-                Moved
-            }
-            ('c', false) => {
-                copy_selection(s, c, h, o, clip);
-                Moved
-            }
-            ('x', false) => changed(cut(s, c, h, o, clip)),
-            ('v', false) => changed(paste(s, c, h, o, clip)),
-            ('z', false) => changed(undo(s, c, h)),
-            ('y', false) | ('z', true) => changed(redo(s, c, h)),
-            _ => return Ignored,
-        },
+        code if ctrl => {
+            let command = match (char::from_u32(code).unwrap_or('\0'), shift) {
+                ('a', false) => EditCommand::SelectAll,
+                ('c', false) => EditCommand::Copy,
+                ('x', false) => EditCommand::Cut,
+                ('v', false) => EditCommand::Paste,
+                ('z', false) => EditCommand::Undo,
+                ('y', false) | ('z', true) => EditCommand::Redo,
+                _ => return Ignored,
+            };
+            changed(apply_edit(command, s, c, h, o, clip))
+        }
         _ => return Ignored,
     };
     if out != Changed {
@@ -936,6 +1160,24 @@ pub fn layout_rows(text: &str, cols: usize) -> Vec<(usize, usize)> {
         start = end + 1;
     }
     rows
+}
+
+/// Bring `rows`, made from a text of `old_len` bytes, to `text`, in which only the bytes `from..to` are new:
+/// the lines they touch are wrapped again and the rows after them move with the text.
+pub fn rewrap(rows: &mut Vec<(usize, usize)>, text: &str, cols: usize, from: usize, to: usize, old_len: usize) {
+    let (from, to) = (floor_boundary(text, from), floor_boundary(text, to.max(from)));
+    let start = line_start(text, from);
+    let end = line_end(text, to);
+    // where the same place was: what follows the changed bytes is the old text, moved
+    let Some(old_end) = (end + old_len).checked_sub(text.len()) else {
+        *rows = layout_rows(text, cols);
+        return;
+    };
+    let first = rows.partition_point(|r| r.0 < start);
+    let after = rows.partition_point(|r| r.0 <= old_end);
+    let delta = text.len().wrapping_sub(old_len);
+    rows[after..].iter_mut().for_each(|r| *r = (r.0.wrapping_add(delta), r.1.wrapping_add(delta)));
+    rows.splice(first..after, layout_rows(&text[start..end], cols).into_iter().map(|r| (r.0 + start, r.1 + start)));
 }
 
 /// The row that holds byte offset `pos`: the last one that starts at or before it.
@@ -994,6 +1236,24 @@ pub fn find_all_ignore_case(text: &str, needle: &str) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewrapping_the_touched_lines_gives_what_wrapping_the_whole_text_gives() {
+        let mut text = String::from("one two three four five\n\nsix seven eight nine ten eleven twelve\né é é é é é é é é\nlast");
+        let mut rows = layout_rows(&text, 8);
+        let pieces = ["x", " word ", "\n", "é", "a much longer run of words\nand more", "", "  "];
+        let mut seed = 5usize;
+        for _ in 0..3000 {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let a = floor_boundary(&text, (seed >> 8) % (text.len() + 1));
+            let b = floor_boundary(&text, a + (seed >> 4) % 12).max(a);
+            let with = if text.len() > 600 { "" } else { pieces[seed % pieces.len()] };
+            let old_len = text.len();
+            text.replace_range(a..b, with);
+            rewrap(&mut rows, &text, 8, a, a + with.len(), old_len);
+            assert_eq!(rows, layout_rows(&text, 8), "{a}..{b} to {with:?} in {text:?}");
+        }
+    }
 
     fn shown(text: &str, cols: usize) -> Vec<&str> {
         layout_rows(text, cols).iter().map(|&(a, e)| &text[a..e]).collect()
@@ -1404,6 +1664,14 @@ mod tests {
     }
 
     #[test]
+    fn the_systems_paste_event() {
+        let mut f = Field::new("ab");
+        f.clip.0 = Some(String::from("cd\nef"));
+        assert_eq!(f.key(key::PASTE, 0), Outcome::Changed);   // as Ctrl+V: one line, at the caret
+        assert_eq!(f.s, "abcdef");
+    }
+
+    #[test]
     fn enter_and_tab() {
         let mut f = Field::new("x");
         assert_eq!(f.key(key::ENTER, 0), Outcome::Submit);
@@ -1759,5 +2027,58 @@ mod tests {
         f.key(key::BACKSPACE, 0);
         let spare = unsafe { core::slice::from_raw_parts(f.s.as_ptr(), f.s.capacity()) };
         assert!(spare.iter().all(|&b| b == 0));
+    }
+
+    const COMMANDS: [EditCommand; 6] =
+        [EditCommand::Undo, EditCommand::Redo, EditCommand::Cut, EditCommand::Copy, EditCommand::Paste, EditCommand::SelectAll];
+
+    fn allowed(state: EditState) -> Vec<EditCommand> {
+        COMMANDS.into_iter().filter(|&c| state.allows(c)).collect()
+    }
+
+    const FACTS: EditFacts = EditFacts { selection: true, empty: false, read_only: false, clipboard: true };
+
+    #[test]
+    fn edit_commands_follow_the_field() {
+        let mut s = String::new();
+        let mut c = Cursor::at(0);
+        let mut h = History::default();
+        let o = Opts::default();
+        let mut clip = Clip(None, None);
+        let nothing = EditFacts { selection: false, empty: true, read_only: false, clipboard: false };
+        assert!(allowed(edit_state(nothing, &h, o)).is_empty());
+
+        type_char(&mut s, &mut c, &mut h, 'a', o);
+        assert!(edit_state(FACTS, &h, o).undo && !edit_state(FACTS, &h, o).redo);
+        assert!(!apply_edit(EditCommand::SelectAll, &mut s, &mut c, &mut h, o, &mut clip));
+        assert!(apply_edit(EditCommand::Cut, &mut s, &mut c, &mut h, o, &mut clip));
+        assert_eq!((s.as_str(), clip.0.as_deref()), ("", Some("a")));
+        assert!(apply_edit(EditCommand::Paste, &mut s, &mut c, &mut h, o, &mut clip));
+        assert!(apply_edit(EditCommand::Undo, &mut s, &mut c, &mut h, o, &mut clip));
+        assert_eq!(s, "");
+        assert!(edit_state(FACTS, &h, o).redo);
+        assert!(apply_edit(EditCommand::Redo, &mut s, &mut c, &mut h, o, &mut clip));
+        assert_eq!(s, "a");
+
+        let fixed = EditFacts { read_only: true, ..FACTS };
+        assert_eq!(allowed(edit_state(fixed, &h, o)), [EditCommand::Copy, EditCommand::SelectAll]);
+    }
+
+    #[test]
+    fn a_password_field_never_copies_cuts_or_undoes() {
+        let mut s = String::new();
+        password_prepare(&mut s);
+        let mut c = Cursor::at(0);
+        let mut h = History::default();
+        let o = Opts { multiline: false, password: true };
+        let mut clip = Clip(Some(String::from("pw")), None);
+        assert!(apply_edit(EditCommand::Paste, &mut s, &mut c, &mut h, o, &mut clip));
+        assert_eq!(allowed(edit_state(FACTS, &h, o)), [EditCommand::Paste, EditCommand::SelectAll]);
+        assert!(!h.can_undo());
+        apply_edit(EditCommand::SelectAll, &mut s, &mut c, &mut h, o, &mut clip);
+        for command in [EditCommand::Copy, EditCommand::Cut, EditCommand::Undo] {
+            assert!(!apply_edit(command, &mut s, &mut c, &mut h, o, &mut clip));
+        }
+        assert_eq!((s.as_str(), clip.0.as_deref()), ("pw", Some("pw")));
     }
 }

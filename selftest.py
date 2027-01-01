@@ -120,7 +120,7 @@ def main():
         return 1
 
     plans = {
-        "minimal": [(("click", "232", "245"), "clicked 1 times")],
+        "minimal": [(("click", "232", "225"), "clicked 1 times")],
         "widgets": [(("type", "Buy milk"), None), (("key", "enter"), "added: Buy milk")],
         "files": [(("status",), "home folder: /home/dev"), (("type", "Hello, file!"), None), (("key", "enter"), "Saved 1 lines"),
                   (("shell", "ls /home/dev/.appdata/t-files"), None),

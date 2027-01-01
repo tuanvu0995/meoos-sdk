@@ -21,3 +21,19 @@ pub fn short(bytes: u64) -> String {
     }
     format!("{}B", bytes)
 }
+
+/// A size as the design writes it for disks: "96M", "1.5G", "465G"; one decimal only under 10, cut off.
+pub fn disk(bytes: u64) -> alloc::string::String {
+    const UNITS: [(u64, char); 4] = [(1 << 40, 'T'), (1 << 30, 'G'), (1 << 20, 'M'), (1 << 10, 'K')];
+    for (unit, letter) in UNITS {
+        if bytes >= unit {
+            let (whole, tenth) = (bytes / unit, (bytes % unit) * 10 / unit);
+            return if whole < 10 && tenth > 0 {
+                alloc::format!("{}.{}{}", whole, tenth, letter)
+            } else {
+                alloc::format!("{}{}", whole, letter)
+            };
+        }
+    }
+    alloc::format!("{}B", bytes)
+}

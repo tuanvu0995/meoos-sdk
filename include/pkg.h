@@ -169,6 +169,7 @@ enum {
     PKG_E_REPO_LIST = -31,  /* the repository's list is not signed, older than one seen, or not a list */
     PKG_E_APP_TABLE = -32,  /* the sandbox has no room for another app, so it could not be given permissions */
     PKG_E_DATA = -33,       /* a data package that holds anything but what its kind allows */
+    PKG_E_HASH = -34,       /* a file is not the one the list names */
 };
 const char *pkg_strerror(int err);
 
@@ -197,6 +198,17 @@ bool pkg_system_target(pkg_read_fn read, void *ctx, char out[PKG_TARGET_LEN]);
 void pkg_revert_target(const char *id, char out[PKG_TARGET_LEN]);
 void pkg_digest_target(const uint8_t digest[32], char out[PKG_TARGET_LEN]);       /* "sha256:<hex>" */
 void pkg_target_words(char target[PKG_TARGET_LEN], uint32_t vcode, const char *name);    /* appends the rest */
+/* What an administrator approves before a program without root installs a package file or removes a package:
+ * "pkg-install" and "pkg-remove" (include/session.h), both in the form "sha256:<hex> <name>"; the window shows
+ * the name, the digest says exactly what is meant.
+ * Install: the digest is of the file's header and signature (which signs all the rest; also in digest) and of lib,
+ * the library that comes along or "". false: no package file, or a system app update.
+ * Remove: of the installed app's id, signing key and version, and of whether its data goes too. */
+#define PKG_FILE_TARGET_LEN 384             /* SESSION_ADMIN_TARGET_MAX */
+bool pkg_file_target(pkg_read_fn read, void *ctx, const char *lib, char out[PKG_FILE_TARGET_LEN], uint8_t digest[32]);
+struct pkg_info;
+void pkg_remove_target(const struct pkg_info *info, unsigned flags, char out[PKG_FILE_TARGET_LEN]);
+void pkg_file_digest(const void *header, const uint8_t sig[PKG_SIG_LEN], uint8_t digest[32]);
 /* The contents of app.deps, after its entry has passed: a library or what an app needs. */
 int  pkg_scan_deps(struct pkg_scan *s, const char *text, size_t n, struct pkg_deps *out);
 int  pkg_parse_deps(const char *text, size_t n, struct pkg_deps *out);    /* PKG_OK or PKG_E_FORMAT */
@@ -245,8 +257,12 @@ struct pkg_progress {
     struct pkg_info info;                   /* as pkg_install's out */
 };
 
+/* Keep packages as they are (no install or removal) until pkg_release(): for one who starts a program of a
+ * package after having checked it. Do not wait for anything long in between. */
+void pkg_hold(void);
+void pkg_release(void);
 void pkg_boot(void);                                          /* once at boot: clean up after an interrupted install */
-/* PKG_OK or PKG_E_*; root only. out and icon may be NULL. icon: APPICON_BYTES bytes that receive the package's icon
+/* PKG_OK or PKG_E_*; root only. out and icon may be NULL. icon: a buffer of APPICON_BYTES that receives the package's icon (either format)
  * when out->icon is set (with PKG_F_VERIFY_ONLY: what an install dialog shows, after the signature was checked). */
 int  pkg_install(const char *path, unsigned flags, struct pkg_info *out, uint8_t *icon);
 int  pkg_remove(const char *id, unsigned flags);
@@ -258,6 +274,10 @@ int  pkg_system_revert(const char *id);
 /* Is the package file at path a system app update? Then target is what to ask an administrator for, before
  * installing, with session_admin_request("update-install", target). In the kernel and for apps (user/lib/pkg.c). */
 bool pkg_file_system_target(const char *path, char target[PKG_TARGET_LEN]);
+/* pkg_file_target() of the package file at path, pkg_remove_target() of installed app id: in the kernel and for
+ * apps (user/lib/pkg.c) */
+bool pkg_local_remove_target(const char *id, unsigned flags, char target[PKG_FILE_TARGET_LEN]);
+bool pkg_file_local_target(const char *path, char target[PKG_FILE_TARGET_LEN], uint8_t digest[32]);
 /* Start an installation (or, with PKG_F_VERIFY_ONLY, a check) in a task of its own, as the calling user */
 int  pkg_start(const char *path, unsigned flags);
 /* Is the caller a program, or a shell on a program's terminal? (the kernel only) */
@@ -270,7 +290,7 @@ int  pkg_sysapp_versions(const char *id, uint32_t *factory, uint32_t *running);
 void pkg_progress(struct pkg_progress *out, uint8_t *icon);
 int  pkg_list(int index, struct pkg_info *out);               /* no data packages. PKG_OK, or PKG_E_NOTFOUND past the end */
 int  pkg_info(const char *id, struct pkg_info *out);          /* also for a program of the system image: key is "" then, and name too if it is no app to a user */
-int  pkg_icon(const char *id, uint8_t *icon);                 /* the icon of a package or a built-in app (APPICON_BYTES), or PKG_E_NOTFOUND */
+int  pkg_icon(const char *id, uint8_t *icon);                 /* the icon of a package or a built-in app into APPICON_BYTES, or PKG_E_NOTFOUND */
 uint32_t pkg_generation(void);                                /* changes whenever an app is installed or removed */
 /* PKG_OK or why it cannot be installed. out is filled as far as it got: need and avail also for PKG_E_SPACE. */
 int  pkg_plan(const char *path, struct pkg_plan *out);
@@ -286,6 +306,8 @@ int  pkg_needed_by(const char *path, char ids[][PKG_ID_MAX], int max);
  * trusts as the vendor's, with the ABI and lowest version the app names. The folder of a library is
  * PKG_APPS_DIR/<id>. May sleep; the caller holds no lock. */
 int  pkg_dependencies(const char *app_id, char ids[][PKG_ID_MAX], int max);
+/* Is `id` an installed shared library signed with a vendor key? Takes no lock. */
+bool pkg_is_library(const char *id);
 int  pkg_native_arch(void);
 /* The background tasks of an installed app, for the service manager: how many were written to out (at most max) */
 int  pkg_tasks(const char *id, struct pkg_task *out, int max);
@@ -318,6 +340,25 @@ int pkg_source(const char *app_id, char repo[PKG_REPO_ID_MAX]);
  * repository. Root, or an administrator's consent asked before for "repo-install" (include/session.h). */
 int pkg_install_repo(const char *path, const char *id, const char *app, struct pkg_info *out);
 
+/* ---- the codec add-on (kernel/pkg_codecs.c; docs/codecs.md) ----
+ * Debian's own FFmpeg in PKG_CODECS_DIR/PKG_CODECS_NAME: lib/ (every library and the loader, flat, owned by root)
+ * and version (the list it was installed from). The folder is there only when complete. Installing and removing
+ * take an administrator's consent, asked with session_admin_request("codecs-install" or "codecs-remove",
+ * PKG_CODECS_CONSENT); the console and a service need root alone. */
+#define PKG_CODECS_DIR      "/data/codecs"
+#define PKG_CODECS_NAME     "ffmpeg63"
+#define PKG_CODECS_CONSENT  "Media-codecs"
+struct pkg_codecs {
+    char     installed[32];                 /* the version installed, or "" */
+    char     listed[32];                    /* the version this system can install, or "": none for this computer */
+    uint64_t download, bytes;               /* of the listed one: to download, and installed */
+};
+int pkg_codecs_state(struct pkg_codecs *out);
+int pkg_codecs_begin(void);                 /* uses up the consent; then this task may hand in the files */
+int pkg_codecs_commit(const char *folder);  /* install the files of the list from folder, each checked */
+int pkg_codecs_remove(void);
+void pkg_codecs_boot(void);                 /* once at boot: finish what a power cut left (the kernel only) */
+
 /* Trusted keys (kernel/pkg_keys.c). Every key belongs to one of two classes of signer: the OS vendor, or a third
  * party. An update must be signed by the very key that signed the installed version. */
 struct pkg_key { const char *label; bool vendor; uint8_t pub[32]; };
@@ -346,10 +387,15 @@ int  pkg_menu_item(int index, struct pkg_menu_item *out);     /* 0, or -1 past t
 #define C3_pkg_list        0x1060  /* (index, struct pkg_info *out) */
 #define C3_pkg_info        0x1061  /* (const char *id, struct pkg_info *out) */
 #define C3_pkg_generation  0x1062  /* (): changes whenever the set of installed apps changes */
-#define C3_pkg_install     0x1063  /* (const char *path, flags, struct pkg_info *out or NULL, uint8_t *icon or NULL): PKG_F_FORCE, PKG_F_VERIFY_ONLY */
+#define C3_pkg_install     0x1131  /* (const char *path, flags, struct pkg_info *out or NULL, uint8_t *icon or NULL): PKG_F_FORCE, PKG_F_VERIFY_ONLY */
 #define C3_pkg_remove      0x1064  /* (const char *id, flags): PKG_F_PURGE */
-#define C3_pkg_icon        0x1065  /* (const char *id, uint8_t *icon): APPICON_BYTES bytes */
-#define C3_pkg_progress    0x1066  /* (struct pkg_progress *out, uint8_t *icon or NULL): the PKG_F_BACKGROUND job */
+#define C3_pkg_icon        0x1132  /* (const char *id, uint8_t *icon): as many bytes as the icon's format has */
+#define C3_pkg_progress    0x1133  /* (struct pkg_progress *out, uint8_t *icon or NULL): the PKG_F_BACKGROUND job */
+/* The same three for programs built for ABI 10 and older, whose icon buffers hold APPICON_V2_BYTES: an icon of
+ * format 3 counts as no icon (info.icon is 0, C3_pkg_icon_abi10 answers PKG_E_NOTFOUND). */
+#define C3_pkg_install_abi10   0x1063
+#define C3_pkg_icon_abi10      0x1065
+#define C3_pkg_progress_abi10  0x1066
 #define C3_pkg_plan        0x1067  /* (const char *path, struct pkg_plan *out) */
 #define C3_pkg_users       0x1068  /* (const char *id, char ids[][32], int max): a system app only */
 #define C3_pkg_repo_add    0x1069  /* (const char *url, const char *list, size_t n, const uint8_t sig[64]) */
@@ -359,4 +405,8 @@ int  pkg_menu_item(int index, struct pkg_menu_item *out);     /* 0, or -1 past t
 #define C3_pkg_repo_text   0x106D  /* (const char *id, char *out, size_t max): the length */
 #define C3_pkg_source      0x106F  /* (const char *app_id, char repo[33]): a system app only */
 #define C3_pkg_install_repo 0x106E /* (const char *path, const char *id, const char *app, struct pkg_info *out or NULL) */
+#define C3_pkg_codecs      0x10D1  /* (op, arg): PKG_CODECS_*; a system app only */
+enum { PKG_CODECS_STATE,                    /* (struct pkg_codecs *out) */
+       PKG_CODECS_BEGIN, PKG_CODECS_REMOVE,  /* () */
+       PKG_CODECS_COMMIT };                  /* (const char *folder) */
 #define C3_pkg_needed_by   0x10D0  /* (const char *path, char ids[][32], int max): a system app only */

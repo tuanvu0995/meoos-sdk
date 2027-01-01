@@ -54,6 +54,7 @@ extern "C" {
     fn c3_fw_get(out: *mut RawView) -> c_int;
     fn c3_fw_set(config: *const RawConfig) -> c_int;
     fn c3_fw_revoke(app: *const u8) -> c_int;
+    fn c3_fw_service_alias(word: *const u8) -> *const u8;
 }
 
 /// Who a rule is about.
@@ -146,6 +147,15 @@ pub fn apply(enabled: bool, rules: &[Rule]) -> bool {
         out.name[..n].copy_from_slice(&r.name.as_bytes()[..n]);
     }
     unsafe { c3_fw_set(&*raw) == 0 }
+}
+
+/// The service a typed word stands for ("ssh" is "sshd"), else the word itself.
+pub fn service_alias(word: &str) -> String {
+    let mut z = Vec::from(word.as_bytes());
+    z.push(0);
+    // the system answers with a string of its own table or with the one it was given: both end in a NUL
+    let name = unsafe { core::ffi::CStr::from_ptr(c3_fw_service_alias(z.as_ptr()).cast()) };
+    String::from_utf8_lossy(name.to_bytes()).into_owned()
 }
 
 /// Closes the ports of an app and forgets that the user let it open them.

@@ -68,11 +68,15 @@ pub const ROW_H: i32 = t::DS_ROW_H;
 /// Table row and table header.
 pub const TABLE_ROW_H: i32 = t::DS_TABLE_ROW_H;
 pub const HEAD_H: i32 = t::DS_TABLE_ROW_H;
+/// A table row that holds a button.
+pub const ACTION_ROW_H: i32 = t::DS_ACTION_ROW_H;
 /// Table row inside a panel; sidebar heading.
 pub const DENSE_ROW_H: i32 = t::DS_DENSE_ROW_H;
 /// Strips. Each has a 1 px line outside its height: under the toolbar and the tab strip, above the
 /// status bar. `STATUS_BAR_H` is what a window reserves at its bottom for the status bar with its line.
 pub const STATUS_H: i32 = t::DS_STATUS_H;
+pub const CAPTURE_H: i32 = t::DS_CAPTURE_H;
+pub const SHUTTER: i32 = t::DS_SHUTTER;
 pub const STATUS_BAR_H: i32 = t::DS_STATUS_H + t::DS_BORDER;
 pub const TOOLBAR_H: i32 = t::DS_TOOLBAR_H;
 pub const TAB_H: i32 = t::DS_TAB_H;
@@ -104,6 +108,9 @@ pub const FORM_FOOT: i32 = 5; // the least space between the last row and the bu
 pub const FORM_DOT: i32 = 10; // the title bar's three dots, as on a window
 pub const FORM_DOT_X: i32 = 9;
 pub const FORM_DOT_STEP: i32 = 16;
+/// The close and minimize dots of a window, for a sheet that draws a title bar of its own.
+pub const WIN_CLOSE: u32 = t::DS_TB_CLOSE;
+pub const WIN_MIN: u32 = t::DS_TB_MIN;
 pub const PANEL_PAD_X: i32 = t::DS_PANEL_PAD_X;
 pub const PANEL_PAD_TOP: i32 = t::DS_PANEL_PAD_TOP;
 pub const PANEL_PAD_BOTTOM: i32 = t::DS_PANEL_PAD_BOTTOM;
@@ -129,6 +136,9 @@ pub const RADIO_DOT: i32 = t::DS_RADIO_DOT;
 pub const SWITCH_W: i32 = t::DS_SWITCH_W;
 pub const SWITCH_H: i32 = t::DS_SWITCH_H;
 pub const SWITCH_KNOB: i32 = t::DS_SWITCH_KNOB;
+/// A switch pinned under a list (`Ui::footer_switch`): its height with the line above it, and its side padding.
+pub const FOOTER_SWITCH_H: i32 = 24;
+pub const FOOTER_PAD: i32 = 8;
 pub const SWATCH: i32 = t::DS_SWATCH;
 pub const SLIDER_TRACK: i32 = t::DS_SLIDER_TRACK;
 pub const SLIDER_KNOB: i32 = t::DS_SLIDER_KNOB;
@@ -179,6 +189,10 @@ pub fn bg() -> Color { pick(t::DS_DARK_BG, t::DS_LIGHT_BG) }
 /// Content surfaces. The design gives them the window body color, so this is `bg()`; it stays as a name
 /// for "what holds content" so that widgets say what they mean.
 pub fn surface() -> Color { bg() }
+/// A camera's flash: the same in both themes.
+pub fn flash() -> Color { t::DS_FLASH }
+/// The bars around a picture that does not fill its area: the same in both themes.
+pub fn picture_bg() -> Color { t::DS_PICTURE_BG }
 /// Toolbar, sidebar, status bar, inactive tab, tracks (`SURFACE`).
 pub fn bar_bg() -> Color { pick(t::DS_DARK_SURFACE, t::DS_LIGHT_SURFACE) }
 /// Fill of a normal button and of a closed dropdown (`SURFACE`).
@@ -198,8 +212,6 @@ pub fn default_disabled() -> Color { pick(t::DS_DARK_DEFAULT_DISABLED, t::DS_LIG
 pub fn on_default_disabled() -> Color { pick(t::DS_DARK_ON_DEFAULT_DISABLED, t::DS_LIGHT_ON_DEFAULT_DISABLED) }
 /// A row or control under the pointer; the current line of an editor (`HOVER`).
 pub fn hover_bg() -> Color { pick(t::DS_DARK_HOVER, t::DS_LIGHT_HOVER) }
-/// The veil over a window while a dialog is open: the only translucent color (`SCRIM`).
-pub fn scrim() -> Color { pick(t::DS_DARK_SCRIM, t::DS_LIGHT_SCRIM) }
 
 /// The accent (setting `ui.accent`; the design's accent is pink): selection, default button, chosen
 /// segment. Always a fill, with `on_accent()` content.

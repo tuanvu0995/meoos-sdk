@@ -17,3 +17,8 @@ _Noreturn void _Unwind_Resume(void *exception)
     (void)exception;
     __builtin_trap();
 }
+
+/* The same libraries name a personality routine in their unwinding tables; a program that pulls in such a part
+ * (a decoder's arithmetic does) needs the symbol. Never called, for the same reason. */
+void rust_eh_personality(void);
+void rust_eh_personality(void) { __builtin_trap(); }

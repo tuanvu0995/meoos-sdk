@@ -13,5 +13,6 @@
 #define SC3(nr, a, b, c)          c3_syscall(nr, (long)(a), (long)(b), (long)(c), 0, 0, 0)
 #define SC4(nr, a, b, c, d)       c3_syscall(nr, (long)(a), (long)(b), (long)(c), (long)(d), 0, 0)
 #define SC5(nr, a, b, c, d, e)    c3_syscall(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), 0)
+#define SC6(nr, a, b, c, d, e, f) c3_syscall(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 
 static inline const struct c3_syspage *c3_sys(void) { return (const struct c3_syspage *)C3_SYSPAGE; }

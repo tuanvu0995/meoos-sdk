@@ -20,5 +20,8 @@ enum { PTY_TEST_UNPRIV = 1,     /* the caller stops being a system app: the perm
 #define PTY_IOC_SPAWN   0xC301  /* (const char *line): start the session, an interactive shell when line is
                                    NULL or empty; returns its pid. Needs the "system"
                                    permission, checked on the caller whoever opened the fd */
+#define PTY_IOC_SPAWN_IN 0xC302 /* (const char *dir): PTY_IOC_SPAWN of an interactive shell that starts in dir
+                                   instead of home. Same permission. A dir that the caller may not read or the
+                                   user cannot enter starts in home; a bad pointer is -EFAULT */
 
 struct winsize { uint16_t ws_row, ws_col, ws_xpixel, ws_ypixel; };

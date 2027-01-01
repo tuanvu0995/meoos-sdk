@@ -12,7 +12,7 @@ meoapp new my-app
 cd my-app
 meoapp build             # the program
 meoapp preview           # its interface in a Mac window (Apple Silicon, prototype)
-meoapp package           # a signed .c3pkg
+meoapp package           # a signed .c3pkg; add --arch amd64 for a PC
 MEOOS_DIR=~/MeoOS meoapp run     # in MeoOS, in a virtual machine
 ```
 
@@ -33,32 +33,26 @@ Start with [docs/sdk.md](docs/sdk.md) and [docs/sdk-tutorial.md](docs/sdk-tutori
 | `preview/` | what stands in for MeoOS in `meoapp preview` |
 | `rust/meokit/` | the toolkit and system bindings; MeoOS's own apps use it too |
 | `rust/meovk/`, `tools/venus/meoos.h` | Vulkan for meokit apps and its C layer on glibc; `meoapp` does not build such an app yet (**Planned**) |
-| `tools/venus/libdrm.c`, `tools/anv/libdrm.c` | the `libdrm.so.2` that a Vulkan program loads on MeoOS, one for each driver ([below](#libdrm-for-vulkan)) |
+| `tools/libdrm/` | how the `libdrm.so.2` that a Vulkan program loads finds the device on MeoOS ([below](#libdrm-for-vulkan)) |
 | `user/` | the C library for apps, start-up code, linker script `app.ld` |
 | `include/`, `arch/*/abi.h`, `audio/dsp_core.h` | the interface between the system and programs ([docs/versioning.md](docs/versioning.md)) |
 | `lib/`, `gui/`, `kernel/` | code built into both the MeoOS kernel and apps (strings, drawing, icons, manifests, package format) |
 | `arch/*/user.mk`, `library.mk`, `Makefile` | how programs are compiled; builds `libc3.a` |
 | `tools/` | package tool (`c3pkg.py`, `c3sign.py`, `c3icon.py`), interface lock, generators of icons, font, pictures and theme |
-| `third_party/` | Monocypher and licence texts |
+| `third_party/` | Monocypher, libdrm and licence texts |
 
 `user/`, `lib/`, `gui/`, `kernel/`, `include/` and `rust/meokit` keep the paths they have in MeoOS, so a change
 made there applies here unchanged.
 
 ## libdrm for Vulkan
 
-Mesa's Vulkan drivers find the GPU through `libdrm.so.2`. The real library reads `/sys`, which MeoOS does not
-have, so MeoOS ships a small replacement: `tools/venus/libdrm.c` for the Venus driver (virtio GPU) and
-`tools/anv/libdrm.c` for the Intel driver (ANV, not yet run on a real GPU). It is loaded into the app's own
-process and is under the MIT licence like the rest of the SDK.
-
-Each file is built on its own, with a Linux (glibc) compiler and the headers of libdrm (MIT, Debian package
-`libdrm-dev`), which are not in this repository:
+Mesa's Vulkan drivers find the GPU through `libdrm.so.2`. It is libdrm itself (MIT, `third_party/libdrm`,
+unmodified) with `tools/libdrm/libdrm.c` answering what the real library reads from `/sys`, which MeoOS does not
+have. It is loaded into the app's own process. Build it with a Linux (glibc) compiler:
 
 ```sh
-$CC -O2 -shared -fPIC -I/usr/include/libdrm -Wl,-soname,libdrm.so.2 -o libdrm.so.2 tools/venus/libdrm.c
+tools/libdrm/build.sh libdrm.so.2 $CC
 ```
-
-For a cross compiler add `--sysroot=$SYSROOT` and take the headers from `$SYSROOT/usr/include/libdrm`.
 
 ## Versions
 

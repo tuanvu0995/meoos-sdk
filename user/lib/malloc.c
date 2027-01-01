@@ -2,6 +2,7 @@
  * block at its end becomes free. Blocks are 16-byte aligned. */
 #include "c3os.h"
 #include "c3sys.h"
+#include "c3thread.h"
 
 struct hdr { uint64_t size; uint64_t magic; };      /* size includes the header; bit 0 = in use */
 #define HMAGIC 0xC305C305A110Cull
@@ -12,6 +13,10 @@ struct hdr { uint64_t size; uint64_t magic; };      /* size includes the header;
 #define TRIM     (1024u * 1024)
 
 static struct hdr *first, *end, *hint;
+/* One lock for the heap, not taken while the process has a single thread */
+static struct c3_mutex heap_lock;
+static void lock(void)   { if (__c3_threaded) c3_mutex_lock(&heap_lock); }
+static void unlock(void) { if (__c3_threaded) c3_mutex_unlock(&heap_lock); }
 
 static bool grow(uint64_t need)
 {
@@ -30,15 +35,16 @@ static bool grow(uint64_t need)
  * sum below (header, rounding, growth) far from wrapping around */
 #define MALLOC_MAX ((size_t)1 << 32)
 
-int errno;              /* set by the allocator only: system calls return -C3_E* themselves */
+int *__errno_location(void);    /* user/lib/thread.c: each thread's own; set by the allocator only, system calls
+                                 * return -C3_E* themselves */
 
 static void *no_memory(void)
 {
-    errno = C3_ENOMEM;
+    *__errno_location() = C3_ENOMEM;
     return NULL;
 }
 
-void *malloc(size_t n)
+static void *take(size_t n)
 {
     if (n > MALLOC_MAX) return no_memory();
     uint64_t need = (n + sizeof(struct hdr) + 15) & ~15ull;
@@ -63,7 +69,15 @@ void *malloc(size_t n)
     return no_memory();
 }
 
-void free(void *p)
+void *malloc(size_t n)
+{
+    lock();
+    void *p = take(n);
+    unlock();
+    return p;
+}
+
+static void give_back(void *p)
 {
     if (!p) return;
     struct hdr *h = (struct hdr *)p - 1;
@@ -79,6 +93,13 @@ void free(void *p)
             if (hint >= end) hint = first;
         }
     }
+}
+
+void free(void *p)
+{
+    lock();
+    give_back(p);
+    unlock();
 }
 
 void *calloc(size_t n, size_t size)

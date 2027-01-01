@@ -2,6 +2,7 @@
  * setting, so an app that reads the same keys every frame makes no system call until something changed. */
 #include "c3os.h"
 #include "c3sys.h"
+#include "c3thread.h"
 #include "settings.h"
 #include "uitheme.h"
 
@@ -9,8 +10,9 @@
 static struct { char key[SETTINGS_KEY_MAX]; int def, value; bool used; } cache[CACHE];
 static uint32_t cache_version;
 static int cache_next;
+static struct c3_mutex cache_lock;
 
-int setting_get_int(const char *key, int def)
+static int cached_int(const char *key, int def)
 {
     uint32_t v = c3_sys()->settings_version;
     if (v != cache_version) { memset(cache, 0, sizeof(cache)); cache_version = v; }
@@ -23,6 +25,14 @@ int setting_get_int(const char *key, int def)
         strlcpy(cache[i].key, key, sizeof(cache[i].key));
         cache[i].def = def; cache[i].value = value; cache[i].used = true;
     }
+    return value;
+}
+
+int setting_get_int(const char *key, int def)
+{
+    c3_mutex_lock(&cache_lock);
+    int value = cached_int(key, def);
+    c3_mutex_unlock(&cache_lock);
     return value;
 }
 
@@ -40,16 +50,24 @@ static int set_result(const char *key, long r)
     return r < 0 ? -1 : 0;
 }
 
+/* The next read asks the system again */
+static void forget(void)
+{
+    c3_mutex_lock(&cache_lock);
+    cache_version = 0;
+    c3_mutex_unlock(&cache_lock);
+}
+
 int setting_set_int(const char *key, int value)
 {
-    cache_version = 0;
+    forget();
     return set_result(key, SC2(C3_setting_set_int, key, value));
 }
 
 int setting_set_str(const char *key, const char *value) { return set_result(key, SC2(C3_setting_set_str, key, value)); }
 uint32_t settings_version(void) { return c3_sys()->settings_version; }
 uint32_t setting_changed(const char *key) { long r = SC1(C3_setting_changed, key); return r < 0 ? 0 : (uint32_t)r; }
-void settings_reset(void) { cache_version = 0; SC1(C3_settings_ctl, 1); }
+void settings_reset(void) { forget(); SC1(C3_settings_ctl, 1); }
 void settings_flush(void) { SC1(C3_settings_ctl, 0); }
 int  settings_list(int index, char *key, int max) { return SC4(C3_settings_ctl, 2, index, key, max) < 0 ? -1 : 0; }
 

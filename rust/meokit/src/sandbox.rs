@@ -213,6 +213,8 @@ extern "C" {
     fn sbx_apps(out: *mut RawInfo, max: c_int) -> c_int;
     fn sbx_set_id(app_id: *const c_char, perm: c_int, state: c_int) -> c_int;
     fn sbx_reset_all() -> c_int;
+    fn sbx_developer() -> c_int;
+    fn sbx_developer_set(on: bool) -> c_int;
     fn sbx_reset_id(app_id: *const c_char) -> c_int;
     fn sbx_query(app_id: *const c_char, perm: c_int) -> c_int;
     fn sbx_request_for(app_id: *const c_char, perm: c_int) -> c_int;
@@ -416,6 +418,17 @@ pub fn reset_all() -> bool {
 /// Forget every decision for the app: it will ask again. System Settings only.
 pub fn reset(app_id: &str) -> bool {
     unsafe { sbx_reset_id(c_id(app_id).as_ptr() as *const c_char) == 0 }
+}
+
+/// Has the signed-in user turned Developer tools on?
+pub fn developer() -> bool {
+    unsafe { sbx_developer() == 1 }
+}
+
+/// Turn Developer tools on or off. System Settings only; on needs an administrator's consent to "developer-on"
+/// for the user's name (`sys::admin_request`) just before.
+pub fn set_developer(on: bool) -> bool {
+    unsafe { sbx_developer_set(on) == 0 }
 }
 
 /// Changes whenever a grant or the list of apps changes.

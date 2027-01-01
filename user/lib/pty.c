@@ -46,3 +46,9 @@ int pty_spawn(int h, const char *line)
     long pid = SC3(SYS_ioctl, h, PTY_IOC_SPAWN, line);
     return pid < 0 ? -1 : (int)pid;
 }
+
+int pty_spawn_in(int h, const char *dir)
+{
+    long pid = SC3(SYS_ioctl, h, PTY_IOC_SPAWN_IN, dir);
+    return pid < 0 ? -1 : (int)pid;
+}

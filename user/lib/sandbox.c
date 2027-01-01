@@ -19,6 +19,8 @@ int  sbx_query(const char *app_id, int perm)           { long r = SC2(C3_sbx_que
 int  sbx_request_for(const char *app_id, int perm)     { long r = SC2(C3_sbx_request_for, app_id, perm); return r < 0 ? SBX_DENY : (int)r; }
 /* System Settings */
 int  sbx_set_id(const char *app_id, int perm, int state) { return SC3(C3_sbx_set, app_id, perm, state) < 0 ? -1 : 0; }
+int  sbx_developer(void)                                 { return SC1(C3_sbx_developer, SBX_DEV_GET) > 0; }
+int  sbx_developer_set(bool on)                          { return SC1(C3_sbx_developer, on ? SBX_DEV_ON : SBX_DEV_OFF) < 0 ? -1 : 0; }
 int  sbx_reset_all(void)                               { return SC0(C3_sbx_reset_all) < 0 ? -1 : 0; }
 int  sbx_reset_id(const char *app_id)                  { return SC1(C3_sbx_reset, app_id) < 0 ? -1 : 0; }
 /* the prompt service */

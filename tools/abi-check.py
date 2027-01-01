@@ -13,7 +13,7 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 LOCK = os.path.join(ROOT, 'tools', 'abi.lock')
-HEADERS = ['include/alarm.h', 'include/c3os_syscall.h', 'include/display.h', 'include/gpu_abi.h',
+HEADERS = ['include/alarm.h', 'include/camera.h', 'include/c3os_syscall.h', 'include/disk_abi.h', 'include/display.h', 'include/gpu_abi.h',
            'include/handoff.h',
            'include/netapi.h', 'include/netinfo.h', 'include/notify.h', 'include/pkg.h', 'include/pty_syscall.h',
            'include/sandbox.h', 'include/session_syscall.h', 'include/settings.h', 'include/svc_syscall.h',

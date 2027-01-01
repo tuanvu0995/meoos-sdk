@@ -1,6 +1,7 @@
 /* Files: the vfs_* calls of c3os.h over the Linux-style system calls */
 #include "c3os.h"
 #include "c3sys.h"
+#include "c3thread.h"
 
 #define AT_FDCWD (-100)
 #define AT_REMOVEDIR 0x200
@@ -30,6 +31,8 @@ int vfs_mkdir(const char *path)                    { return (int)SC3(SYS_mkdirat
 int vfs_chmod(const char *path, uint16_t mode)     { return (int)SC3(SYS_fchmodat, AT_FDCWD, path, mode); }
 int vfs_chown(const char *path, uint16_t uid, uint16_t gid) { return (int)SC4(SYS_fchownat, AT_FDCWD, path, uid, gid); }
 int vfs_rename(const char *from, const char *to)   { return (int)SC4(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to); }
+int vfs_link(const char *from, const char *to)     { return (int)SC5(SYS_linkat, AT_FDCWD, from, AT_FDCWD, to, 0); }
+int vfs_symlink(const char *target, const char *path) { return (int)SC3(SYS_symlinkat, target, AT_FDCWD, path); }
 /* A file or an empty folder, as the kernel's vfs_remove(); unlinkat() takes one of the two at a time */
 int vfs_remove(const char *path)
 {
@@ -70,8 +73,10 @@ static int stat_at_ino(int dirfd, const char *path, int flags, struct vstat *st,
     st->mtime = ls.mtime; st->mtime_ns = (uint32_t)ls.mtime_ns;
     st->ctime = ls.ctime; st->ctime_ns = (uint32_t)ls.ctime_ns;
     st->type = (ls.mode & 0170000) == 0040000 ? VT_DIR : (ls.mode & 0170000) == 0020000 ? VT_DEV :
-               (ls.mode & 0170000) == 0120000 ? VT_LINK : VT_FILE;
+               (ls.mode & 0170000) == 0120000 ? VT_LINK : (ls.mode & 0170000) == 0010000 ? VT_FIFO :
+               (ls.mode & 0170000) == 0140000 ? VT_SOCK : VT_FILE;
     st->uid = (uint16_t)ls.uid; st->gid = (uint16_t)ls.gid; st->mode = (uint16_t)(ls.mode & 07777);
+    st->nlink = (uint32_t)ls.nlink;
     if (ino) *ino = ls.ino;
     return 0;
 }
@@ -141,6 +146,10 @@ int vfs_mkdir_at(int dir, const char *name)
 {
     return one_name(name) ? (int)SC3(SYS_mkdirat, dir, name, 0755) : -C3_EINVAL;
 }
+int vfs_symlink_at(const char *target, int dir, const char *name)
+{
+    return one_name(name) ? (int)SC3(SYS_symlinkat, target, dir, name) : -C3_EINVAL;
+}
 int vfs_remove_at(int dir, const char *name, int is_dir)
 {
     return one_name(name) ? (int)SC3(SYS_unlinkat, dir, name, is_dir ? AT_REMOVEDIR : 0) : -C3_EINVAL;
@@ -149,44 +158,50 @@ int vfs_rename_at(int dir, const char *name, int to_dir, const char *to_name)
 {
     return one_name(name) && one_name(to_name) ? (int)SC4(SYS_renameat, dir, name, to_dir, to_name) : -C3_EINVAL;
 }
-int vfs_folder_read(int dir, struct vdirent *entries, int max) { return (int)SC3(C3_readdir, dir, entries, max); }
+int vfs_folder_read(int dir, struct vdirent *entries, int max) { return (int)SC3(C3_readdir2, dir, entries, max); }
 
-int vfs_statfs(uint32_t *block_size, uint64_t *blocks, uint64_t *used)
+int vfs_statfs_at(const char *path, uint32_t *block_size, uint64_t *blocks, uint64_t *used)
 {
     int64_t s[15];
-    long r = SC2(SYS_statfs, "/", s);
+    long r = SC2(SYS_statfs, path, s);
     if (r < 0) return (int)r;
     *block_size = (uint32_t)s[1]; *blocks = (uint64_t)s[2]; *used = (uint64_t)(s[2] - s[3]);
     return 0;
 }
 
+int vfs_statfs(uint32_t *block_size, uint64_t *blocks, uint64_t *used) { return vfs_statfs_at("/", block_size, blocks, used); }
+
 /* Directories are read 16 entries per system call, sizes and modes included */
 #define DIR_SLOTS 4
 #define DIR_BATCH 16
 static struct dirbuf { int fd; int n, pos; struct vdirent e[DIR_BATCH]; } *dirs[DIR_SLOTS];
+static struct c3_mutex dirs_lock;       /* threads share the table */
 
 int vfs_opendir(const char *path)
 {
     int fd = (int)SC4(SYS_openat, AT_FDCWD, path, O_DIRECTORY | O_NOFOLLOW, 0);
     if (fd < 0) return fd;
+    c3_mutex_lock(&dirs_lock);
     for (int i = 0; i < DIR_SLOTS; i++) {
         if (dirs[i] && dirs[i]->fd >= 0) continue;
         if (!dirs[i]) dirs[i] = malloc(sizeof(struct dirbuf));
         if (!dirs[i]) break;
         dirs[i]->fd = fd; dirs[i]->n = dirs[i]->pos = 0;
+        c3_mutex_unlock(&dirs_lock);
         return fd;
     }
+    c3_mutex_unlock(&dirs_lock);
     SC1(SYS_close, fd);
     return -C3_EMFILE;
 }
 
-int vfs_readdir(int fd, struct vdirent *de)
+static int next_entry(int fd, struct vdirent *de)
 {
     for (int i = 0; i < DIR_SLOTS; i++) {
         struct dirbuf *d = dirs[i];
         if (!d || d->fd != fd) continue;
         if (d->pos >= d->n) {
-            long r = SC3(C3_readdir, fd, d->e, DIR_BATCH);
+            long r = SC3(C3_readdir2, fd, d->e, DIR_BATCH);
             if (r <= 0) return (int)r;
             d->n = (int)r; d->pos = 0;
         }
@@ -196,9 +211,19 @@ int vfs_readdir(int fd, struct vdirent *de)
     return -C3_EBADF;
 }
 
+int vfs_readdir(int fd, struct vdirent *de)
+{
+    c3_mutex_lock(&dirs_lock);
+    int r = next_entry(fd, de);
+    c3_mutex_unlock(&dirs_lock);
+    return r;
+}
+
 int vfs_close(int fd)
 {
+    c3_mutex_lock(&dirs_lock);
     for (int i = 0; i < DIR_SLOTS; i++) if (dirs[i] && dirs[i]->fd == fd) dirs[i]->fd = -1;
+    c3_mutex_unlock(&dirs_lock);
     return (int)SC1(SYS_close, fd);
 }
 

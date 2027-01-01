@@ -73,7 +73,6 @@ impl Ui {
     /// field whatever was clicked; Up and Down move the choice, Enter confirms it, Esc cancels.
     pub fn picker_dialog(&mut self, words: &PickTexts, query: &mut String, rows: &[PickRow], selected: &mut Option<usize>) -> PickEvent {
         self.modal_begin(modal_key(words.title));
-        self.surf.fill(0, 0, self.w, self.h, scrim());
         let (w, h) = (PICKER_W.min(self.w), PICKER_H.min(self.h));
         let (x, y) = ((self.w - w) / 2, (self.h - h) / 2);
         self.surf.rrect(x, y, w, h, WIN_RADIUS, bg());

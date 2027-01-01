@@ -9,6 +9,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include "appicon.h"
+#include "gfx.h"
 #include "settings.h"
 #include "uitheme.h"
 #include "preview.h"
@@ -84,3 +86,12 @@ int handoff_send(const void *h) { (void)h; return -ENOENT; }
 int handoff_take(void *out, void *data, uint32_t max) { (void)out; (void)data; (void)max; return -ENOENT; }
 
 uint32_t setting_accent_rgb(void) { return setting_accent_for(setting_get_int("ui.accent", 0)); }
+
+/* The system's icon art is one copy that MeoOS unpacks: the preview has none, so a built-in icon is not drawn. */
+const struct appicon_art *appicon_art(void) { return NULL; }
+void *appicon_alloc(size_t n) { return malloc(n); }
+void appicon_free(void *p) { free(p); }
+
+/* Other interface sizes come from atlases the system maps; the preview draws at 100 percent. */
+struct gfx_font gfx_fonts_scaled[GFX_SCALED_COUNT][GFX_FONT_COUNT];
+const uint8_t *gfx_icons_scaled;

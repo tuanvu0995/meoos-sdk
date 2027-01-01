@@ -350,6 +350,26 @@ void win_present(int id)
 
 void win_present_rect(int id, int x, int y, int w, int h) { win_present(id); }
 
+int win_client_size(int id, int *w, int *h)
+{
+    struct pwin *p = find(id);
+    if (!p) return -1;
+    *w = p->w; *h = p->h;
+    return 0;
+}
+
+/* One buffer only, and no answer when a frame reaches the screen: the toolkit then draws and presents as it
+ * does on a system that refuses both. */
+int win_buffer_add(int id, struct gfx_surface *back) { return WIN_BUF_NOMEM; }
+int win_back(int id, struct gfx_surface *back) { return WIN_BUF_GONE; }
+int win_flip(int id, int generation, int x, int y, int w, int h) { return -1; }
+int win_buffer_drop(int id) { return WIN_BUF_GONE; }
+int win_request_frame(int id, int x, int y, int w, int h) { return -1; }
+
+/* The pointer stays the Mac's, and nothing is dragged between windows. */
+int win_set_cursor(int id, int shape) { return 0; }
+int win_drag_answer(int id, int op, int word) { return -1; }
+
 int win_poll(int id, struct win_event *ev)
 {
     if (!shot_path()) pump([NSDate distantPast]);
@@ -452,3 +472,4 @@ int win_clip_get(char *out, int max)
     return n;
 }
 int win_clip_size(void) { return clip_len; }
+int win_clip_has(void) { return clip_len > 0; }

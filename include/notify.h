@@ -169,10 +169,16 @@ void notify_clear(void);
  * presents only its own rectangle. */
 #define NOTIFY_OVERLAY_RECTS  3                              /* the bell, the toast or panel, the stack of live entries */
 void notify_set_bell(int x, int y, int w, int h);            /* the slot the top bar reserves for the bell */
+void notify_set_inset(int right);                            /* toasts keep this far from the right edge */
+void notify_set_full(bool on);                                /* a window covers the screen: only the cards of
+                                                             * alarms are shown, and only their buttons act */
 bool notify_tick(uint32_t now_ms);                           /* true if the overlay changed; cheap when idle */
+uint32_t notify_next_ms(uint32_t now_ms);                    /* until it has something to do by itself */
 int  notify_layout(struct display_rect out[NOTIFY_OVERLAY_RECTS]);  /* lay out, return how many rectangles of
                                                                 the screen the overlay covers */
 void notify_draw(struct gfx_surface *s);                     /* draw it as last laid out, inside s's clip */
+/* The bell alone, its slot moved by (-ox, -oy): for a picture of the screen, which must not show the cards */
+void notify_paint_bell(struct gfx_surface *s, int ox, int oy);
 bool notify_press(int x, int y, int button);                 /* pointer press; true = handled, do not pass it on */
 bool notify_scroll(int x, int y, int lines);                 /* wheel; true = handled */
 bool notify_covers(int x, int y);                            /* is the toast or the panel there? */

@@ -14,6 +14,18 @@ int waitpid(int pid, int *status, int options) { return (int)SC4(SYS_wait4, pid,
 
 int proc_kill(int pid) { return (int)SC2(SYS_kill, pid, 9); }
 
+int setpgid(int pid, int group) { return (int)SC2(154 /* setpgid */, pid, group); }
+int getpgid(int pid) { return (int)SC1(155 /* getpgid */, pid); }
+int killpg(int group, int sig) { return (int)SC2(SYS_kill, -group, sig); }
+
+int tcsetpgrp(int fd, int group) { return (int)SC3(29 /* ioctl */, fd, 0x5410 /* TIOCSPGRP */, &group); }
+
+int tcgetpgrp(int fd)
+{
+    int group = 0, r = (int)SC3(29 /* ioctl */, fd, 0x540F /* TIOCGPGRP */, &group);
+    return r ? r : group;
+}
+
 int fd_nonblock(int fd, bool on)
 {
     long flags = SC2(SYS_fcntl, fd, F_GETFL);

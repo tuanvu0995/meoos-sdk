@@ -2,7 +2,7 @@
 //! (`win_set_menus`, include/win.h) and which key press a shortcut text stands for. No system calls, so it
 //! is also tested on the development computer (tools/test-input.sh).
 
-use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use crate::textmodel::{key, Key, MOD_ALT, MOD_CTRL, MOD_LEADER, MOD_SHIFT};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -100,11 +100,15 @@ pub fn describe(app: &str, menus: &[Menu]) -> (String, Vec<Entry>) {
                 spec.push('!');
             }
             spec.push_str(if i.sep { "-" } else { &i.label });
-            if !i.shortcut.is_empty() || i.check.is_some() {
+            // "Paste" is declared as the paste item: the system then trusts a click on it (include/win.h)
+            let paste = !i.sep && i.check.is_none() && i.label == "Paste";
+            if !i.shortcut.is_empty() || i.check.is_some() || paste {
                 spec.push('\t');
                 spec.push_str(&i.shortcut);
             }
-            if let Some(on) = i.check {
+            if paste {
+                spec.push_str("\tp");
+            } else if let Some(on) = i.check {
                 spec.push_str(if on { "\tc" } else { "\tu" });
             }
             spec.push('\n');
@@ -121,11 +125,30 @@ pub fn describe(app: &str, menus: &[Menu]) -> (String, Vec<Entry>) {
     (spec, entries)
 }
 
-/// Is `k` the key press that the shortcut text names? The form is `[Ctrl+][Alt+][Shift+]key`, the key being
+/// The part of a shortcut text that a menu draws after the paw of the Leader key, or `None` for one that is
+/// written in words. The rule of the menu bar (gui/appmenu.c, `appmenu_leader_text`): "Leader..." and Ctrl,
+/// with or without Shift, and one character.
+pub fn leader_text(shortcut: &str) -> Option<&str> {
+    if let Some(rest) = shortcut.strip_prefix("Leader") {
+        return Some(rest);
+    }
+    let key = shortcut.strip_prefix("Ctrl+")?;
+    let key = key.strip_prefix("Shift+").unwrap_or(key);
+    (key.len() == 1).then(|| &shortcut[4..])
+}
+
+/// Is `k` the key press that the shortcut text names? The form is `[Ctrl+][Alt+][Shift+]key`, or `Leader+key`
+/// for a key that only the paw may press (an app is given it as Ctrl with the Leader bit), the key being
 /// one character, `F1`..`F12`, `Delete`, `Insert`, `Enter`, `Home`, `End`, `PgUp` or `PgDn`. The modifiers
 /// must be exactly those. A character needs Ctrl or Alt: without one it is typed text, not a shortcut.
 pub fn shortcut_matches(shortcut: &str, k: Key) -> bool {
     let (mut name, mut mods) = (shortcut, 0);
+    if let Some(rest) = name.strip_prefix("Leader+") {
+        if k.mods & MOD_LEADER == 0 {
+            return false;
+        }
+        (name, mods) = (rest, MOD_CTRL);
+    }
     for (prefix, bit) in [("Ctrl+", MOD_CTRL), ("Alt+", MOD_ALT), ("Shift+", MOD_SHIFT)] {
         if let Some(rest) = name.strip_prefix(prefix) {
             name = rest;
@@ -242,6 +265,23 @@ mod tests {
     }
 
     #[test]
+    fn a_leader_key_needs_the_paw() {
+        assert!(shortcut_matches("Leader+W", press('w' as u32, MOD_CTRL | MOD_LEADER)));
+        assert!(!shortcut_matches("Leader+W", press('w' as u32, MOD_CTRL)));
+        assert!(!shortcut_matches("Leader+W", press('w' as u32, MOD_CTRL | MOD_SHIFT | MOD_LEADER)));
+    }
+
+    #[test]
+    fn leader_shortcuts_are_drawn_with_the_paw() {
+        assert_eq!(leader_text("Ctrl+C"), Some("+C"));
+        assert_eq!(leader_text("Ctrl+Shift+N"), Some("+Shift+N"));
+        assert_eq!(leader_text("Leader+L"), Some("+L"));
+        assert_eq!(leader_text("Ctrl+PgDn"), None);
+        assert_eq!(leader_text("Alt+Home"), None);
+        assert_eq!(leader_text("F2"), None);
+    }
+
+    #[test]
     fn named_keys() {
         assert!(shortcut_matches("Delete", press(key::DELETE, 0)));
         assert!(shortcut_matches("F2", press(key::F1 + 1, 0)));
@@ -249,6 +289,13 @@ mod tests {
         assert!(!shortcut_matches("F13", press(key::F1 + 12, 0)));
         assert!(!shortcut_matches("", press(key::F1, 0)));
         assert!(!shortcut_matches("s", press('s' as u32, 0)));
+    }
+
+    #[test]
+    fn paste_is_declared_as_the_paste_item() {
+        let edit = Menu::new("Edit").item("Paste", "Ctrl+V").item_hint("Paste", "").item("Paste row", "");
+        let (spec, _) = describe("App", &[edit]);
+        assert_eq!(spec, "@App\nEdit\n\tPaste\tCtrl+V\tp\n\tPaste\t\tp\n\tPaste row\n");
     }
 
     #[test]

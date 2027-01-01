@@ -9,6 +9,7 @@
  * There is one screen. Pixels are 32-bit 0xXXRRGGBB (DISPLAY_XRGB8888, the format of include/gfx.h).
  * All calls come from the display server task; none may be called from an interrupt handler. */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -34,6 +35,14 @@ struct display_mode {
                                    Optional shortcut for simple callers; new code uses present(). */
 };
 
+/* A full-screen image in pages of memory: for flip_pages() */
+struct display_pages {
+    const void *(*page)(void *obj, uint64_t off);   /* the kernel address of the page at byte 'off', NULL: none */
+    void *obj;                  /* which buffer it is */
+    uint64_t bytes;             /* of the buffer */
+    int pitch;                  /* bytes per row, a multiple of 64 */
+};
+
 struct display {
     const char *name;
     uint32_t caps;
@@ -44,6 +53,36 @@ struct display {
      * n == 0 or rects == NULL means the whole screen. 'src' may be changed as soon as present() returns. */
     void (*present)(const void *src, int src_pitch, const struct display_rect *rects, int n);
 
+    /* Optional, else NULL (both or neither), for a present() that returns before the frame is out. mark() is
+     * the number of the last present() call that changed anything. presented() says whether that one is out and,
+     * if so, sets *when_us (platform_time_us()) to when it, or a later one, got there; if not, the driver may
+     * call wake() once when it is (from a task or an interrupt handler). A caller that is not woken asks again. */
+    uint32_t (*mark)(void);
+    bool (*presented)(uint32_t mark, uint64_t *when_us, void (*wake)(void));
+
+    /* Optional, else NULL: for a display whose present() would sometimes have to wait for the device. As
+     * present() if that needs no wait; else nothing is done, false, and wake() is called once when it can be. A
+     * device that has been silent too long is not waited for: the call presents and returns true. */
+    bool (*try_present)(const void *src, int src_pitch, const struct display_rect *rects, int n, void (*wake)(void));
+
+    /* Optional, else NULL: for a display that flips between buffers of its own. The age of the picture in the
+     * buffer the next try_present() writes into:
+     *   0  unknown: pass the whole screen;
+     *   1  it holds everything presented so far: pass this frame's rectangles only;
+     *   k  it holds the screen as of the k-th most recent present: pass this frame's rectangles and those of
+     *      the k - 1 presents before it (two buffers in steady state: 2).
+     * It changes only through this interface and the driver giving the screen back: ask right before drawing. */
+    uint32_t (*buffer_age)(void);
+
+    /* Optional, else NULL (both or neither): try_present() for a caller that copies by itself, such as the GPU
+     * composer whose pages are not contiguous. draw_begin() returns the buffer to draw into (mode.pitch bytes a
+     * row, write only) and its age; NULL: a flip is pending, and wake() is called once when it is not.
+     * draw_end() puts it on the screen; it is one present for mark() and buffer_age().
+     * Every non-NULL draw_begin() must be followed by draw_end(); there is no cancel. Both are called only from
+     * the display server's task, and the driver holds no lock between them. */
+    void *(*draw_begin)(uint32_t *age, void (*wake)(void));
+    void (*draw_end)(void);
+
     /* Optional, else NULL. Show the given rectangles of 'buffer', a full-screen image in mode.format of
      * mode.pitch bytes per row in physically contiguous memory the device can read (a host-visible GPU buffer is
      * that), without a copy by the CPU. Returns when they are on the screen. The device goes on reading 'buffer'
@@ -51,9 +90,25 @@ struct display {
      * screen has to be presented, as present()'s own memory has not seen what the buffer showed.
      * false: refused. */
     bool (*present_buffer)(const void *buffer, const struct display_rect *rects, int n);
-    /* Stop reading any buffer of present_buffer(). false: the device did not answer and may still read it, so
-     * it must never be freed. */
+    /* Stop reading any buffer of present_buffer() or flip_pages(). false: the device did not answer and may still
+     * read it, so it must never be freed. */
     bool (*release_buffer)(void);
+
+    /* Optional, else NULL (all three or none, with release_buffer()): present_buffer() for a full-screen image whose
+     * pages need not be contiguous, shown by a page flip and without a wait.
+     * flip_pages(): 1 accepted: the device reads it from the next vertical blank on, and the one before until then.
+     * 0 a flip is still pending: nothing was done, and wake() is called once when it is not. -1 refused, this buffer
+     * or any: copy instead. 'changed' is what differs from the image flipped to before; the driver may have to
+     * flush caches there.
+     * flip_done(): is the last accepted one on the screen, so that the one before is free to be drawn into? If not,
+     * wake() is called once when it is.
+     * The driver may keep a buffer mapped for the next time, by 'obj', at least three at once. forget_pages() ends
+     * that, for a buffer that is not on the screen. false: the device may still read it; its memory must never be
+     * freed. */
+    int  (*flip_pages)(const struct display_pages *image, const struct display_rect *changed, int n,
+                       void (*wake)(void));
+    bool (*flip_done)(void (*wake)(void));
+    bool (*forget_pages)(void *obj);
 
     /* Sleep until the next vertical blank or until timeout_ms has passed. Returns true for a vertical
      * blank. NULL (and no DISPLAY_CAP_VSYNC): the caller paces frames with its own timer. */
@@ -116,14 +171,29 @@ const struct display *display_fb_open(const struct display_fb_info *fb, const ch
 void display_copy_rects(void *dst, int dst_pitch, const void *src, int src_pitch, int w, int h,
                         const struct display_rect *rects, int n);
 
-/* Backends that display_open() tries, in this order. A platform links the ones it has (SOC_SRCS in its
- * soc.mk); display_open() refers to them weakly and skips those that are not in the image.
- *   intel_igd_open      native Intel integrated graphics (drivers/intel/); declines unless the firmware lit
- *                       the screen on that GPU
+/* The native driver of this machine's GPU: linked in, or a module that comes with the root file system. */
+struct display_native {
+    const struct display *(*open)(void);    /* NULL: the firmware did not light the screen on this GPU */
+    void (*restore)(bool final);            /* display_restore_firmware(); NULL: nothing to put back */
+    /* Page flips, set or only asked for, and the vertical blanks and lost flips counted so far (each may be NULL).
+     * False: not the state asked for, or the driver does not have the screen. NULL: it has no flips. */
+    bool (*flips)(bool set, bool on, uint32_t *frames, uint32_t *lost);
+};
+/* From the driver's start function. The first one stays; false for any other. */
+bool display_native_register(const struct display_native *driver);
+/* The driver's flips(); false without a driver */
+bool display_native_flips(bool set, bool on, uint32_t *frames, uint32_t *lost);
+/* A module faulted: if the native driver is in this memory, it is not called again and the screen keeps the picture
+ * it has. From the trap handler. */
+void display_module_lost(const void *start, size_t size);
+bool display_native_is_lost(void);      /* for a task of the driver's own that outlives such a fault */
+
+/* Backends that display_open() tries: the native driver above if one is registered, then these, in this order. A
+ * platform links the ones it has (SOC_SRCS in its soc.mk); display_open() refers to them weakly and skips those that
+ * are not in the image.
  *   vgpu_display_open   virtio-gpu (drivers/vgpu_display.c)
  *   ramfb_display_open  QEMU ramfb (drivers/display.c)
  *   bootfb_display_open the framebuffer the boot loader handed over, include/bootfb.h (drivers/video/bootfb.c) */
-const struct display *intel_igd_open(void);
 const struct display *vgpu_display_open(int w, int h);
 const struct display *ramfb_display_open(int w, int h);
 const struct display *bootfb_display_open(void);

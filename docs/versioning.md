@@ -39,7 +39,7 @@ An app runs on a MeoOS with the same interface version as the SDK that built it.
 
 | SDK | interface version | MeoOS |
 |---|---|---|
-| `main` (0.1.0, in development) | 5 | the development tree of MeoOS 1; no release yet |
+| `main` (0.1.0, in development) | 20 | the development tree of MeoOS 1; no release yet |
 
 A new row is added when a release branch is cut.
 
@@ -54,10 +54,6 @@ A new app notes the SDK it was created with in a comment at the top of its `Carg
 4. In MeoOS, move the `sdk` submodule to that commit **in the same commit** as the kernel change that needs it.
 
 `meoapp run` refuses a MeoOS tree whose interface version differs from the SDK's (`abi-mismatch`).
-
-**One addition is ahead of the number.** Hand-off and the `contacts` permission ([handoff.md](handoff.md)) were
-taken over from MeoOS without the changes between interface 5 and theirs, so `C3_ABI_VERSION` stays 5. They need
-MeoOS 0.1.3 (interface 13). The next full sync of the headers sets the number to MeoOS's.
 
 ## Not covered by the lock
 

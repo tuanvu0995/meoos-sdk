@@ -74,14 +74,7 @@ fn rows_of(tabs: &[Tab]) -> Vec<Row> {
 ///
 /// SDK: experimental
 pub fn run_with_title_tabs(title: &str, w: i32, h: i32, f: impl FnMut(&mut Ui)) -> bool {
-    let opts = crate::win::Opts { title, pos: None, size: (w, h + BAR_H), flags: crate::win::TITLE_TABS };
-    let Some(window) = crate::win::create(&opts).and_then(|id| Window::new(id, true)) else {
-        sys::print("cannot open a window with tabs\n");
-        return false;
-    };
-    let mut window = window;
-    window.ui.app_name = String::from(title);
-    drive(window, f)
+    Window::create_tabbed(title, w, h).is_some_and(|window| drive(window, f))
 }
 
 /// The strip's way to the pixels: window coordinates to those of the toolkit's surface, which lies inside the
@@ -129,6 +122,7 @@ impl Paint for OnSurface<'_> {
 
 impl Ui {
     /// The tabs of a window opened with `run_with_title_tabs`, in its title bar. Call it in every frame, first;
+    /// after `drop_rows` it is a drag target whose items are the tabs.
     /// what follows starts below the bar. The app keeps the list and `active`, and does what the event says
     /// (the list behind the arrow comes back as `Select`). In full screen there is no bar: nothing is drawn.
     ///
@@ -145,6 +139,22 @@ impl Ui {
     /// SDK: experimental
     pub fn title_tabs_with(&mut self, state: &mut TitleTabs, tabs: &[Tab], active: usize, draw: &mut dyn FnMut(&mut Surface, &TabLook)) -> TabsEvent {
         self.title_tabs_drawn(state, tabs, active, Some(draw))
+    }
+
+    /// For a window that can have tabs in its title bar (`TwoWindows::title_tabs`) and has none to show now:
+    /// the system draws the title, and what follows starts below the bar.
+    ///
+    /// SDK: experimental
+    pub fn no_title_tabs(&mut self, state: &mut TitleTabs) {
+        if self.is_fullscreen() {
+            return;
+        }
+        if state.told != 0 {
+            state.told = 0;
+            state.strip = Strip::default();
+            unsafe { win_set_tabs_width(self.win, 0) };
+        }
+        self.cy = self.cy.max(BAR_H);
     }
 
     fn title_tabs_drawn(&mut self, state: &mut TitleTabs, tabs: &[Tab], active: usize, draw: Option<&mut dyn FnMut(&mut Surface, &TabLook)>) -> TabsEvent {
@@ -200,6 +210,15 @@ impl Ui {
             open = true;
             self.modal_now = true; // while the list is open the other widgets get no input
         }
+        // the strip is a drag target when `drop_rows` was called before it: its tabs are the rows
+        let edge = self.edge;
+        let strip = Rect { x: crate::titletabs::STRIP_X - edge, y: 0, w: state.strip.strip_width(), h: BAR_H };
+        let zone = self.dnd.role().zone;
+        let lit = self.dnd.zone(zone, strip, |x, _| {
+            let cell = state.strip.layout().cells.iter().find(|c| (c.x..c.x + c.w).contains(&(x + edge)))?;
+            Some((cell.tab, Rect { x: cell.x - edge, y: 0, w: cell.w, h: BAR_H }))
+        });
+        state.strip.set_lit(lit);
         state.strip.set_list_open(open);
         state.strip.set_framed(self.edge != 0);
         let colors = TabColors {
@@ -256,9 +275,6 @@ impl Ui {
         let max_scroll = (n - shown) * MENU_ROW_H;
         self.surf.clip_reset();
         self.surf.fill(area.x, area.y, area.w, area.h, menu_bg());
-        self.surf.fill(area.x, area.y, BORDER, area.h, line());
-        self.surf.fill(area.x + area.w - BORDER, area.y, BORDER, area.h, line());
-        self.surf.fill(area.x, area.y + area.h - BORDER, area.w, BORDER, line());
         // the list owns the frame's press and wheel, its scrollbar included
         let was_pressed = core::mem::replace(&mut self.pressed, pressed);
         let (mut sy, on_bar) = self.sb_input(list.id, &body, list.sy, max_scroll, n * MENU_ROW_H);
@@ -329,6 +345,9 @@ impl Ui {
         }
         self.surf.clip_reset();
         self.sb_draw(list.id, &body, sy, max_scroll, n * MENU_ROW_H);
+        self.surf.fill(area.x, area.y, BORDER, area.h, line());
+        self.surf.fill(area.x + area.w - BORDER, area.y, BORDER, area.h, line());
+        self.surf.fill(area.x, area.y + area.h - BORDER, area.w, BORDER, line());
         if close || list.pick.is_some() {
             self.animate = true; // draw again at once: the strip takes the choice, the list is gone
         }

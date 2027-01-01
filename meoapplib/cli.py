@@ -1,6 +1,7 @@
 """The command line: arguments in, text or JSON out, exit code. All the work is in ops.py and the modules below it."""
 import argparse
 import json
+import os
 import sys
 
 from . import CRATE, PRODUCT, TOOL, VERSION
@@ -24,7 +25,10 @@ def _parser():
     common.add_argument("--json", action="store_true", help="print one JSON object instead of text")
     app = argparse.ArgumentParser(add_help=False)
     app.add_argument("--app", metavar="DIR", default=".", help="the app directory (default: the current directory)")
-    live = argparse.ArgumentParser(add_help=False)
+    arch = argparse.ArgumentParser(add_help=False)
+    arch.add_argument("--arch", choices=sorted(env.TARGETS), default=os.environ.get("MEOAPP_ARCH") or env.DEFAULT_ARCH,
+                      help="the processor: amd64 is a PC (default: $MEOAPP_ARCH, else %s)" % env.DEFAULT_ARCH)
+    live = argparse.ArgumentParser(add_help=False, parents=[arch])
     live.add_argument("--session", metavar="NAME", help="the session (default: this app's, or the only one running)")
 
     p = Parser(prog=TOOL, description="Create, build, run and test %s apps." % PRODUCT, epilog=EPILOG,
@@ -36,13 +40,13 @@ def _parser():
         return sub.add_parser(name, help=text, description=text, epilog="example: " + example, parents=[common, *parents],
                               formatter_class=argparse.RawDescriptionHelpFormatter)
 
-    cmd("doctor", "Check the tools, the MeoOS tree and its build; print a fix for each problem.", "%s doctor" % TOOL)
+    cmd("doctor", "Check the tools, the MeoOS tree and its build; print a fix for each problem.", "%s doctor" % TOOL, [arch])
     c = cmd("new", "Create an app from a template.", "%s new my-app --name \"My App\"" % TOOL)
     c.add_argument("dir", help="the directory to create")
     c.add_argument("--id", help="app id: a-z, 0-9 and '-', at most 31 characters (default: from the directory name)")
     c.add_argument("--name", help="the name shown to users (default: from the id)")
     c.add_argument("--template", default="minimal", help="one of: %s (default: minimal)" % ", ".join(project.templates()))
-    c = cmd("build", "Build the app's program. Needs no MeoOS tree.", "%s build" % TOOL, [app])
+    c = cmd("build", "Build the app's program. Needs no MeoOS tree.", "%s build --arch amd64" % TOOL, [app, arch])
     c.add_argument("--os", action="store_true", help="build MeoOS and its libraries first (needs the MeoOS tree; after its source changed)")
     c = cmd("preview", "Show the app's interface in a Mac window, without the OS or QEMU. Command+D switches dark and light.",
             "%s preview --dark --shot shot.png" % TOOL, [app])
@@ -52,7 +56,7 @@ def _parser():
     c.add_argument("--input", metavar="STEPS", help="with --shot: steps done before the picture, separated by ';': click X Y, type TEXT, key NAME")
     c.add_argument("--shot", metavar="FILE", help="write the first settled picture to a PNG file and exit; no window opens")
     c = cmd("run", "Build the app, start %s in QEMU without a window, install and start the app." % PRODUCT,
-            "%s run && %s screenshot -o shot.png" % (TOOL, TOOL), [app])
+            "%s run && %s screenshot -o shot.png" % (TOOL, TOOL), [app, arch])
     c.add_argument("--session", metavar="NAME", help="session name (default: the app id); a running one of that name is replaced")
     c.add_argument("--args", default="", help="arguments for the app, as one string")
     c.add_argument("--keep-disk", action="store_true", help="reuse the session's disk image (keeps the app's data) instead of a fresh one")
@@ -78,10 +82,10 @@ def _parser():
     c.add_argument("command_line", metavar="COMMAND")
     c.add_argument("--timeout", type=int, default=20, metavar="S")
     cmd("status", "Show whether the session and the app are running, and the list of processes.", "%s status" % TOOL, [app, live])
-    cmd("sessions", "List the sessions, running or stopped.", "%s sessions" % TOOL)
+    cmd("sessions", "List the sessions, running or stopped.", "%s sessions" % TOOL, [arch])
     c = cmd("stop", "Stop the session's QEMU. The console log is kept.", "%s stop" % TOOL, [app, live])
     c.add_argument("--all", action="store_true", help="stop every running session")
-    c = cmd("package", "Build the app and make a signed package (.c3pkg). Needs no MeoOS tree.", "%s package" % TOOL, [app])
+    c = cmd("package", "Build the app and make a signed package (.c3pkg). Needs no MeoOS tree.", "%s package --arch amd64" % TOOL, [app, arch])
     c.add_argument("-o", "--output", metavar="FILE", help="the package to write (default: target/<id>.c3pkg in the app)")
     c.add_argument("--key", metavar="FILE", help="signing key file (default: a TEST key in the build directory, made if missing)")
     c.add_argument("--pkg-tool", metavar="PATH", help="the package tool c3pkg.py (default: $MEOAPP_PKG_TOOL, or tools/c3pkg.py of the SDK)")
@@ -91,6 +95,7 @@ def _parser():
 def _call(a):
     """Run the command in `a`. Returns (result dict, text for people)."""
     c = a.command
+    env.select_arch(getattr(a, "arch", env.DEFAULT_ARCH))
     if c == "doctor":
         r = env.doctor()
         lines = ["%-4s %-15s %s%s" % ("ok" if ch["ok"] else "FAIL", ch["name"], ch["detail"], "" if ch["ok"] else "\n     fix: " + ch["fix"])

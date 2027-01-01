@@ -9,8 +9,9 @@
  * info out apps mem box net bin; for players and lists: video play pause prev next full unfull sub note disc person heart
  * shuffle repeat repeat1 mute queue plus clock bars close zip; mouse pic; for the picture viewer and editor: zin zout fit rotl
  * rotr fliph flipv undo redo pen line arrow rect oval text blur link down; for the clipboard history: pin;
- * for notes: dots sticky newfolder; for a warning: warn; the privacy signs: cam mic screen; for chat: smile attach
- * reply ticks (sent and read) belloff (muted; mute is the speaker), and info.
+ * for notes: dots sticky newfolder; for a warning: warn; the privacy signs: cam mic screen; leader (the paw of
+ * the Leader key), pdf and fitw (fit to width); for chat: smile attach reply
+ * ticks (sent and read) belloff (muted; mute is the speaker), and info.
  * An unknown name draws nothing.
  * Icon buttons show their icon at 10 px: icon10() has those of SMALL_ICONS in tools/design/genicons.py.
  * The file icons files, edit, key, note, zip, pic and bin, which stand for a file or folder on the desktop and
@@ -32,6 +33,7 @@
 const uint8_t *icon_mask(int size, const char *name);
 void icon_draw(struct gfx_surface *s, int size, const char *name, int x, int y, uint32_t color);
 const char *icon12_name(int i);                             /* the name of the i-th 12 px icon, or NULL past the last */
+unsigned icon_scaled_bytes(void);       /* of the masks at the other sizes: what gui/gfx_icondata_scaled.inc must hold */
 
 static inline void icon12(struct gfx_surface *s, const char *name, int x, int y, uint32_t color) { icon_draw(s, ICON12, name, x, y, color); }
 static inline void icon10(struct gfx_surface *s, const char *name, int x, int y, uint32_t color) { icon_draw(s, ICON10, name, x, y, color); }

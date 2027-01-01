@@ -25,7 +25,7 @@ static const struct sbx_desc descs[SBX_COUNT] = {
     [SBX_WINDOWS]         = { "windows",         "See open windows", "see which windows are open, their apps and where they are", 1 },
     [SBX_WINDOW_THUMBNAILS] = { "window-thumbnails", "See window thumbnails", "see small pictures of the windows that are open", 1 },
     [SBX_NOTIFY]          = { "notifications",   "Notifications",    "show notifications", 1 },
-    [SBX_CAMERA]          = { "camera",          "Camera",           "use the camera", 0 },
+    [SBX_CAMERA]          = { "camera",          "Camera",           "use the camera", 1 },
 #ifdef CONFIG_AUDIO     /* sound is built in (AUDIO=1): /dev/dsp checks it (audio/dev_dsp.c) */
     [SBX_MICROPHONE]      = { "microphone",      "Microphone",       "use the microphone", 1 },
 #else
@@ -230,6 +230,19 @@ bool sbx_package_path(const char *abs, const char *id)
     return !strncmp(rest, id, il) && (rest[il] == 0 || rest[il] == '/');
 }
 
+bool sbx_package_of(const char *abs, char *id, size_t max)
+{
+    size_t root = sizeof(SBX_APP_ROOT) - 1;
+    if (!abs || strncmp(abs, SBX_APP_ROOT "/", root + 1)) return false;
+    const char *rest = abs + root + 1;
+    size_t n = 0;
+    while (rest[n] && rest[n] != '/') n++;
+    if (!n || n >= max) return false;
+    memcpy(id, rest, n);
+    id[n] = 0;
+    return sbx_id_ok(id);
+}
+
 const char *sbx_package_helper(const char *abs, const char *id)
 {
     if (!sbx_package_path(abs, id)) return NULL;
@@ -288,6 +301,7 @@ struct grant {
 static struct app apps[SBX_MAX_APPS];
 static struct grant grants[SBX_MAX_GRANTS];
 static sbx_core_change_fn on_change;
+static uint16_t dev_users[SBX_DEV_USERS];       /* who has the Developer switch on; 0 = free (root never has it) */
 /* Set when the grant store was damaged: a refusal may be lost, so nothing is allowed without being asked until
  * the next boot (only the vendor's jit permission is affected, the one with a default of "allow"). */
 static bool defaults_off;
@@ -365,6 +379,7 @@ void sbx_core_reset(void)
 {
     memset(apps, 0, sizeof(apps));
     memset(grants, 0, sizeof(grants));
+    memset(dev_users, 0, sizeof(dev_users));
     defaults_off = false;
 }
 
@@ -558,7 +573,8 @@ int sbx_core_check(int app, int uid, int perm)
     if (g && (g->granted & bit)) return SBX_ALLOW;
     if (g && (g->decided & bit)) return SBX_DENY;
     bool vendor_jit = perm == SBX_JIT && (a->flags & A_FIRST_PARTY) && (a->flags & A_INSTALLED);
-    bool by_default = vendor_jit || (bit & SBX_GRANTED_BY_DECLARING);
+    bool dev_net = perm == SBX_NETWORK && !strcmp(a->id, SBX_DEV_ID);   /* a build fetches its sources */
+    bool by_default = vendor_jit || dev_net || (bit & SBX_GRANTED_BY_DECLARING);
     return by_default && !defaults_off ? SBX_ALLOW : SBX_ASK;
 }
 
@@ -581,8 +597,24 @@ int sbx_core_unset(int app, int uid, int perm)
     return !g || put(g, g->granted & ~SBX_BIT(perm), g->decided & ~SBX_BIT(perm)) ? 0 : SBX_E_AGAIN;
 }
 
+bool sbx_core_developer(int uid)
+{
+    for (int i = 0; uid > 0 && i < SBX_DEV_USERS; i++) if (dev_users[i] == uid) return true;
+    return false;
+}
+
+int sbx_core_set_developer(int uid, bool on)
+{
+    if (uid <= 0 || uid > 0xFFFF) return -1;
+    if (on == sbx_core_developer(uid)) return 0;
+    for (int i = 0; i < SBX_DEV_USERS; i++)
+        if (dev_users[i] == (on ? 0 : uid)) { dev_users[i] = (uint16_t)(on ? uid : 0); return 0; }
+    return -1;                              /* no room: stays off */
+}
+
 int sbx_core_clear_user(int uid)
 {
+    sbx_core_set_developer(uid, false);
     for (int i = 0; i < SBX_MAX_GRANTS; i++)
         if (grants[i].used && grants[i].uid == uid && !put(&grants[i], 0, 0)) return SBX_E_AGAIN;
     return 0;
@@ -610,8 +642,9 @@ static bool under(const char *abs, const char *dir)
 int sbx_user_dir(const char *home, int which, const char *id, char *out, size_t max)
 {
     static const char *const names[] = { [SBX_DIR_OWN] = SBX_APPDATA_NAME, [SBX_DIR_DOCUMENTS] = "Documents",
-                                         [SBX_DIR_DOWNLOADS] = "Downloads", [SBX_DIR_DESKTOP] = "Desktop" };
-    if (!home || home[0] != '/' || !home[1] || which < 0 || which > SBX_DIR_DESKTOP) return -1;    /* "/" is nobody's home */
+                                         [SBX_DIR_DOWNLOADS] = "Downloads", [SBX_DIR_DESKTOP] = "Desktop",
+                                         [SBX_DIR_DEVELOPER] = "Developer" };
+    if (!home || home[0] != '/' || !home[1] || which < 0 || which > SBX_DIR_DEVELOPER) return -1;    /* "/" is nobody's home */
     if (which == SBX_DIR_OWN && !sbx_id_ok(id)) return -1;         /* only a well-formed id names a folder */
     size_t hl = strlen(home), nl = strlen(names[which]), il = which == SBX_DIR_OWN ? strlen(id) + 1 : 0;
     while (hl > 1 && home[hl - 1] == '/') hl--;
@@ -692,7 +725,12 @@ static bool home_hidden(const char *abs, const char *home)
 
 bool sbx_system_path(const char *abs)
 {
-    static const char *const trees[] = { "/lib", "/lib64", "/usr/lib", "/usr/share/zoneinfo", "/usr/share/locale", "/etc/ld.so.conf.d" };
+    /* Libraries and the C library's own files; then what libraries read that tells nothing about the system or its
+     * users: the CA certificates (public by design), fonts and their configuration, GLib's settings schemas and
+     * the keyboard layouts. */
+    static const char *const trees[] = { "/lib", "/lib64", "/usr/lib", "/usr/share/zoneinfo", "/usr/share/locale", "/etc/ld.so.conf.d",
+                                         "/etc/ssl/certs", "/etc/fonts", "/usr/share/fonts", "/usr/share/fontconfig",
+                                         "/usr/share/glib-2.0/schemas", "/usr/share/X11/xkb", SBX_CODEC_LIBS };
     static const char *const files[] = { "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/localtime" };
     if (!abs) return false;
     for (unsigned i = 0; i < sizeof(trees) / sizeof(trees[0]); i++) if (under(abs, trees[i])) return true;
@@ -703,6 +741,29 @@ bool sbx_system_path(const char *abs)
 bool sbx_core_gpu_file(int app, int uid, const char *abs)
 {
     return abs && under(abs, "/usr/share/vulkan/icd.d") && sbx_core_check(app, uid, SBX_GPU) == SBX_ALLOW;
+}
+
+bool sbx_core_net_file(int app, int uid, const char *abs)
+{
+    /* Undecided is enough: the C library reads the file before its first packet, which is where the question is
+     * asked; a no keeps it closed. */
+    return abs && !strcmp(abs, "/etc/resolv.conf") && sbx_core_check(app, uid, SBX_NETWORK) != SBX_DENY;
+}
+
+/* Is abs inside the folder dir, not the folder itself? */
+static bool inside(const char *abs, const char *dir) { return under(abs, dir) && abs[strlen(dir)] == '/'; }
+
+bool sbx_core_link_ok(const char *from, const char *to, const char *own)
+{
+    return from && to && inside(from, own) && inside(to, own);
+}
+
+bool sbx_core_move_ok(const char *from, const char *to, const char *own, bool dir, unsigned nlink)
+{
+    if (!from || !to || !own) return false;
+    if (!strcmp(from, own) || !strcmp(to, own)) return false;       /* the folder is neither moved nor replaced */
+    if (inside(from, own)) return inside(to, own) || (!dir && nlink <= 1);
+    return !inside(to, own);
 }
 
 bool sbx_system_trusted(const char *abs, sbx_look_fn look, void *ctx)
@@ -723,6 +784,22 @@ bool sbx_system_trusted(const char *abs, sbx_look_fn look, void *ctx)
     return true;
 }
 
+const char *sbx_codec_folder(const char *exe)
+{
+    /* One line per reader; nothing else in SBX_CODEC_ROOT is open to it */
+    static const struct { const char *exe, *folder; } readers[] = {
+        { "/system/apps/video-decoder", SBX_CODEC_LIBS },
+    };
+    for (unsigned i = 0; exe && i < sizeof(readers) / sizeof(readers[0]); i++)
+        if (!strcmp(exe, readers[i].exe)) return readers[i].folder;
+    return NULL;
+}
+
+bool sbx_codec_path(const char *exe, const char *abs)
+{
+    return abs && under(abs, sbx_codec_folder(exe));            /* under() takes no folder as "nothing" */
+}
+
 /* What no grant opens, not even for reading. It takes no lock and asks nothing, so the walk of a path may ask it
  * about the place of a link while it holds the file system. */
 bool sbx_core_closed(const char *id, const char *abs, const char *home)
@@ -732,6 +809,8 @@ bool sbx_core_closed(const char *id, const char *abs, const char *home)
     size_t sl = strlen(SBX_STORE_PATH);
     if (!strncmp(abs, SBX_STORE_PATH, sl) && (abs[sl] == 0 || abs[sl] == '.')) return true;
     if (under(abs, SBX_VAULT_PATH)) return true;    /* secrets leave the vault only through the keychain app */
+    /* codecs from outside the system: only their libraries are anybody's to read */
+    if (under(abs, SBX_CODEC_ROOT) && !under(abs, SBX_CODEC_LIBS)) return true;
     /* The Trash of any user, on any volume (<home>/.trash, <mount>/.Trash-<uid>): what was thrown away is not
      * for apps to read, list or bring back. Trashing is a system call of its own, not a path an app writes. */
     if (has_component(abs, SBX_TRASH_NAME, false) || has_component(abs, SBX_TRASH_VOLUME_PREFIX, true)) return true;
@@ -749,6 +828,87 @@ bool sbx_core_closed(const char *id, const char *abs, const char *home)
     return home_hidden(abs, home);
 }
 
+static bool above(const char *abs, const char *dir)
+{
+    if (!abs[1]) return dir[1] != 0;            /* "/" */
+    return inside(dir, abs);
+}
+
+bool sbx_core_ancestor(int app, const char *abs, const char *home)
+{
+    char dir[192];
+    const struct app *a = get(app);
+    if (!a || !abs || abs[0] != '/' || !sbx_id_ok(a->id)) return false;
+    if (sbx_user_dir(home, SBX_DIR_OWN, a->id, dir, sizeof(dir)) > 0 && above(abs, dir)) return true;
+    return above(abs, SBX_APP_ROOT) || !strcmp(abs, SBX_APP_ROOT);     /* above SBX_APP_ROOT/<id> */
+}
+
+bool sbx_core_drop_closed(const char *id, const char *abs, const char *home)
+{
+    /* What no grant opens, and what a drop must not add to the app's reach although other rules let it read
+     * some of it: any of /etc, the programs and their data, and the virtual files that describe processes and
+     * devices. */
+    return sbx_core_closed(id, abs, home) || under(abs, "/etc") || under(abs, SBX_APP_ROOT) || under(abs, "/proc") ||
+           under(abs, "/dev");
+}
+
+/* The developer's folder, <home>/Developer: is abs it or inside it? */
+static bool in_developer(const char *abs, const char *home)
+{
+    char dir[192];
+    return sbx_user_dir(home, SBX_DIR_DEVELOPER, NULL, dir, sizeof(dir)) > 0 && under(abs, dir);
+}
+
+/* The user's git settings, which git and cargo read at every start and fail without an answer about. These files
+ * only: .git-credentials and .config/git/credentials hold passwords and stay closed. */
+static bool git_settings(const char *abs, const char *home)
+{
+    static const char *const files[] = { ".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes" };
+    if (!inside(abs, home)) return false;
+    const char *rest = abs + strlen(home) + 1;
+    for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) if (!strcmp(rest, files[i])) return true;
+    return false;
+}
+
+/* The user's or root's file, or none yet: what another user put there is not used */
+static bool own_or_new(const char *abs, int uid, sbx_look_fn look, void *ctx)
+{
+    unsigned owner = 0, mode = 0;
+    int r = look(ctx, abs, &owner, &mode);
+    return r == 1 || (!r && (owner == 0 || owner == (unsigned)uid));
+}
+
+int sbx_core_dev_path(const char *abs, int uid, const char *home, bool write, sbx_look_fn look, void *ctx)
+{
+    static const char *const trees[] = { "/usr", "/opt", "/lib" };
+    if (!abs || abs[0] != '/' || !home || !*home) return SBX_PATH_NEVER;
+    /* What it reads of the system, the few files of /etc among it that sbx_core_closed() would refuse */
+    bool system = sbx_system_path(abs) || !strcmp(abs, "/etc/resolv.conf") || !strcmp(abs, "/etc/gitconfig");
+    for (unsigned i = 0; !system && i < sizeof(trees) / sizeof(trees[0]); i++) system = under(abs, trees[i]);
+    if (system) return !write && sbx_system_trusted(abs, look, ctx) ? SBX_PATH_OK : SBX_PATH_NEVER;
+    if (git_settings(abs, home)) return !write && own_or_new(abs, uid, look, ctx) ? SBX_PATH_OK : SBX_PATH_NEVER;
+    if (sbx_core_closed(SBX_DEV_ID, abs, home)) return SBX_PATH_NEVER;
+    if (in_developer(abs, home)) return own_or_new(abs, uid, look, ctx) ? SBX_PATH_OK : SBX_PATH_NEVER;
+    if (under(abs, "/dev")) return SBX_PATH_OK;         /* a device with a permission of its own asks for that */
+    return !write && under(abs, "/proc") ? SBX_PATH_OK : SBX_PATH_NEVER;    /* it lists its own kind only */
+}
+
+bool sbx_core_dev_ancestor(const char *abs, const char *home)
+{
+    char dir[192];
+    return abs && abs[0] == '/' && sbx_user_dir(home, SBX_DIR_DEVELOPER, NULL, dir, sizeof(dir)) > 0 && above(abs, dir);
+}
+
+/* The contacts, one vCard file each, in the data folder of the system app: that folder and the files directly in
+ * it are all the "contacts" permission opens, for reading. Nothing else opens them, "All files" included. */
+static bool contacts_path(const char *abs, const char *home)
+{
+    char dir[192];
+    if (sbx_user_dir(home, SBX_DIR_OWN, "contacts", dir, sizeof(dir)) <= 0 || !under(abs, dir)) return false;
+    const char *rest = abs + strlen(dir);
+    return !rest[0] || (rest[1] && !strchr(rest + 1, '/'));
+}
+
 int sbx_core_path(int app, int uid, const char *abs, const char *home, bool write)
 {
     static const struct { uint8_t dir, perm; } folders[] = {
@@ -760,9 +920,17 @@ int sbx_core_path(int app, int uid, const char *abs, const char *home, bool writ
     if (!a || !abs || abs[0] != '/') return SBX_PATH_NEVER;
     if (a->flags & A_SYSTEM) return SBX_PATH_OK;
 
+    if (contacts_path(abs, home)) {
+        if (write || !(may_hold(a) & SBX_BIT(SBX_CONTACTS))) return SBX_PATH_NEVER;
+        const struct grant *c = grant_of(app, uid, false);
+        return c && (c->granted & SBX_BIT(SBX_CONTACTS)) ? SBX_PATH_OK : SBX_CONTACTS;
+    }
     if (sbx_core_closed(a->id, abs, home)) return SBX_PATH_NEVER;
     /* Programs are identities: an app that could change one (its own included) would take over its grants. */
     if (write && under(abs, SBX_APP_ROOT)) return SBX_PATH_NEVER;
+    /* What the developer's tools build and run is changed by them and by the user only, whatever an app was
+     * granted: not the folder, nothing in it, and not the folders above it, which would move it. */
+    if (write && (in_developer(abs, home) || (home && (!strcmp(abs, home) || above(abs, home))))) return SBX_PATH_NEVER;
 
     /* Its data folder (of this user): always. Its program folder: read only. */
     if (sbx_user_dir(home, SBX_DIR_OWN, a->id, dir, sizeof(dir)) > 0 && under(abs, dir)) return SBX_PATH_OK;
@@ -839,6 +1007,14 @@ size_t sbx_core_snapshot(struct sbx_store_rec *out, size_t max)
         out[n].uid = g->uid;
         n++;
     }
+    for (int i = 0; i < SBX_DEV_USERS && n < max; i++) {
+        if (!dev_users[i]) continue;
+        memset(out[n].id, 0, sizeof(out[n].id));
+        memcpy(out[n].id, SBX_DEV_SWITCH_ID, sizeof(SBX_DEV_SWITCH_ID));
+        out[n].granted = out[n].decided = 1;
+        out[n].uid = dev_users[i];
+        n++;
+    }
     return n;
 }
 
@@ -868,15 +1044,15 @@ size_t sbx_core_format(const struct sbx_store_rec *recs, size_t count, uint8_t *
 /* Both steps in one, for callers that need no table section (tests, tools) */
 size_t sbx_core_save(uint8_t *buf, size_t max)
 {
-    static struct sbx_store_rec recs[SBX_MAX_GRANTS];
-    return sbx_core_format(recs, sbx_core_snapshot(recs, SBX_MAX_GRANTS), buf, max);
+    static struct sbx_store_rec recs[SBX_STORE_RECS];
+    return sbx_core_format(recs, sbx_core_snapshot(recs, SBX_STORE_RECS), buf, max);
 }
 
 static int load_store(const uint8_t *buf, size_t len)
 {
     if (!buf || len < HDR || memcmp(buf, STORE_MAGIC, 4)) return -1;
     unsigned count = get16(buf + 6);
-    if (get16(buf + 4) != STORE_VERSION || get16(buf + 8) != REC || count > SBX_MAX_GRANTS) return -1;
+    if (get16(buf + 4) != STORE_VERSION || get16(buf + 8) != REC || count > SBX_STORE_RECS) return -1;
     if (len != HDR + (size_t)count * REC || get32(buf + 12) != store_crc(buf, len)) return -1;
     for (unsigned k = 0; k < count; k++)                    /* check everything before changing anything */
         if (!loose_id_ok((const char *)buf + HDR + k * REC)) return -1;
@@ -887,6 +1063,10 @@ static int load_store(const uint8_t *buf, size_t len)
         const char *id = (const char *)r;
         uint32_t decided = get32(r + 36) & SBX_ALL_BITS;
         uint32_t granted = get32(r + 32) & decided;
+        if (!strcmp(id, SBX_DEV_SWITCH_ID)) {               /* the Developer switch is no app */
+            if ((granted & 1) && !sbx_core_set_developer((int)get16(r + 40), true)) taken++;
+            continue;
+        }
         int i = sbx_core_find(id);
         if (i < 0) {
             /* not installed now: keep the record so the grants are still there when the app is registered */
@@ -1072,6 +1252,14 @@ bool sbx_rule_remote(int uid, const struct sbx_screen_state *s, bool even_locked
 bool sbx_rule_screenshot(const struct sbx_caller *c, const struct sbx_screen_state *s)
 {
     return sbx_rule_may(c) && sbx_rule_remote(c->uid, s, true);
+}
+
+/* Capturing the screen for an app (win_capture): the system, or any app the user granted Screen Recording, and
+ * only while the caller's user is signed in with the screen unlocked. The remote development switch plays no
+ * part: nothing leaves the machine through this call. */
+bool sbx_rule_capture(const struct sbx_caller *c, const struct sbx_screen_state *s)
+{
+    return (c->system || c->standing == SBX_ALLOW) && s->signed_in && s->unlocked && s->uid == c->uid;
 }
 
 bool sbx_rule_inject(const struct sbx_caller *c, const struct sbx_screen_state *s)

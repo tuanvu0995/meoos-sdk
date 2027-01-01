@@ -1,11 +1,62 @@
 /* 2D drawing primitives (see include/gfx.h). Integer math only. */
 #include "kernel.h"
 #include "gfx.h"
+#ifdef C3_USER
+#include "gfx_simd.h"                  /* user space: vector registers for the long runs */
+#endif
 
 void gfx_surface_init(struct gfx_surface *s, uint32_t *px, int w, int h, int stride)
 {
     s->px = px; s->w = w; s->h = h; s->stride = stride;
+    s->scale = 0;
     gfx_clip_reset(s);
+}
+
+/* ---- interface size ----
+ * A public function converts its logical arguments when the surface is scaled and then does what it does at
+ * 100 %, where the arguments are used as they are. */
+static inline bool scaled(const struct gfx_surface *s) { return s->scale && s->scale != 100; }
+
+void gfx_set_scale(struct gfx_surface *s, int percent)
+{
+    s->scale = percent == 90 || percent == 125 || percent == 150 ? percent : 0;
+}
+
+static inline int div_floor(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+int gfx_px_floor(int v, int percent) { return div_floor(v * percent, 100); }
+int gfx_px(int v, int percent) { return div_floor(v * percent + 50, 100); }
+int gfx_px_ceil(int v, int percent) { return div_floor(v * percent + 99, 100); }
+
+int gfx_unpx(int p, int percent) { return div_floor(100 * p + 49, percent); }
+
+int gfx_line_px(int t, int percent)
+{
+    int r = gfx_px(t, percent);
+    return r < 1 ? 1 : r;
+}
+
+/* The real start and length of the logical span [v, v + len) */
+static inline void edges(const struct gfx_surface *s, int v, int len, int *at, int *n)
+{
+    *at = gfx_px(v, s->scale);
+    *n = gfx_px(v + len, s->scale) - *at;
+}
+
+/* The same for a side that is drawn: a line of 1 gets the line's thickness and stays inside the rounded-out
+ * damage of its logical pixel; anything longer is at least 1. Where the edges leave a line fewer real pixels than
+ * it is thick, it ends where the next logical pixel begins, so what is drawn from there on cannot cover it. */
+static inline void side(const struct gfx_surface *s, int v, int len, int *at, int *n)
+{
+    edges(s, v, len, at, n);
+    if (len == 1) {
+        int thickness = gfx_line_px(1, s->scale);
+        if (*n < thickness) *at = gfx_px(v + 1, s->scale) - thickness;
+        else {
+            int end = gfx_px_ceil(v + 1, s->scale);
+            if (*at + thickness > end) *at = end - thickness;
+        }
+        *n = thickness;
+    } else if (len > 0 && *n < 1) *n = 1;
 }
 
 /* The display server redraws one damaged rectangle at a time: while it does, "the whole surface" of its
@@ -26,6 +77,10 @@ void gfx_clip_base(struct gfx_surface *s, int x0, int y0, int x1, int y1)
     base_surf = NULL;
     if (old) gfx_clip_reset(old);
     if (!s) return;
+    if (scaled(s)) {                            /* a damaged rectangle: outwards */
+        x0 = gfx_px_floor(x0, s->scale); y0 = gfx_px_floor(y0, s->scale);
+        x1 = gfx_px_ceil(x1, s->scale); y1 = gfx_px_ceil(y1, s->scale);
+    }
     base_x0 = x0 < 0 ? 0 : x0; base_y0 = y0 < 0 ? 0 : y0;
     base_x1 = x1 > s->w ? s->w : x1; base_y1 = y1 > s->h ? s->h : y1;
     if (base_x1 < base_x0) base_x1 = base_x0;
@@ -41,6 +96,10 @@ static int hole_x0, hole_y0, hole_x1, hole_y1;
 
 void gfx_shadow_hole(const struct gfx_surface *s, int x0, int y0, int x1, int y1)
 {
+    if (s && scaled(s)) {
+        x0 = gfx_px(x0, s->scale); y0 = gfx_px(y0, s->scale);
+        x1 = gfx_px(x1, s->scale); y1 = gfx_px(y1, s->scale);
+    }
     hole_surf = s; hole_x0 = x0; hole_y0 = y0; hole_x1 = x1; hole_y1 = y1;
 }
 
@@ -51,11 +110,16 @@ static int fhole_x0, fhole_y0, fhole_x1, fhole_y1;
 
 void gfx_fill_hole(const struct gfx_surface *s, int x0, int y0, int x1, int y1)
 {
+    if (s && scaled(s)) {
+        x0 = gfx_px(x0, s->scale); y0 = gfx_px(y0, s->scale);
+        x1 = gfx_px(x1, s->scale); y1 = gfx_px(y1, s->scale);
+    }
     fhole_surf = s; fhole_x0 = x0; fhole_y0 = y0; fhole_x1 = x1; fhole_y1 = y1;
 }
 
 void gfx_clip(struct gfx_surface *s, int x, int y, int w, int h)
 {
+    if (scaled(s)) { edges(s, x, w, &x, &w); edges(s, y, h, &y, &h); }
     if (x > s->cx0) s->cx0 = x;
     if (y > s->cy0) s->cy0 = y;
     if (x + w < s->cx1) s->cx1 = x + w;
@@ -107,21 +171,54 @@ static inline void copy_px(uint32_t *d, const uint32_t *s, int n)
     while (n-- > 0) *d++ = *s++;
 }
 
-/* A horizontal run with full coverage */
+/* A horizontal run with full coverage. A translucent run: on vector registers in user space; in the kernel, which
+ * has none, two pixels per 64-bit word with the same sums as mix() in each 16-bit lane. The same pixels either
+ * way (tools/gfx-test.sh, tests/host/test_gfx_simd.c). */
 static inline void span(uint32_t *p, int n, uint32_t color)
 {
     unsigned a = color >> 24;
     if (n <= 0 || !a) return;
-    if (a == 255) fill_px(p, n, color & 0xFFFFFF);
-    else for (int i = 0; i < n; i++) p[i] = mix(p[i], color, a);
+    if (a == 255) { fill_px(p, n, color & 0xFFFFFF); return; }
+    const uint64_t lanes = 0x00FF00FF00FF00FFull, g_lanes = 0x000000FF000000FFull;
+    uint64_t crb = (color & 0xFF00FF) * a + 0x7F007F, cg = ((color >> 8) & 0xFF) * a + 127;
+    crb |= crb << 32;
+    cg |= cg << 32;
+    int i = 0;
+#ifdef C3_USER
+    i = gfx_simd_blend(p, n, color);
+#endif
+    unsigned ia = 255 - a;
+    for (; i + 1 < n; i += 2) {
+        uint64_t d;
+        memcpy(&d, p + i, 8);
+        uint64_t rb = (d & lanes) * ia + crb, g = ((d >> 8) & g_lanes) * ia + cg;
+        rb = ((rb + 0x0001000100010001ull + ((rb >> 8) & lanes)) >> 8) & lanes;
+        g = ((g + 0x0000000100000001ull + (g >> 8)) >> 8) & g_lanes;
+        d = rb | g << 8;
+        memcpy(p + i, &d, 8);
+    }
+    if (i < n) p[i] = mix(p[i], color, a);
+}
+
+static inline void put_px(uint32_t *p, uint32_t color, unsigned cov)
+{
+    unsigned a = ((color >> 24) * cov + 127) / 255;
+    if (a) *p = mix(*p, color, a);
 }
 
 static inline void put(struct gfx_surface *s, int x, int y, uint32_t color, unsigned cov)
 {
-    unsigned a = ((color >> 24) * cov + 127) / 255;
-    if (!a) return;
-    uint32_t *p = &s->px[y * s->stride + x];
-    *p = mix(*p, color, a);
+    put_px(&s->px[y * s->stride + x], color, cov);
+}
+
+/* A run of one color at the coverage of each pixel (0..255), as put() */
+static inline void cover(uint32_t *p, const uint8_t *cov, int n, uint32_t color)
+{
+    int i = 0;
+#ifdef C3_USER
+    i = gfx_simd_cover(p, cov, n, color);
+#endif
+    for (; i < n; i++) put_px(p + i, color, cov[i]);
 }
 
 void gfx_clear(struct gfx_surface *s, uint32_t color)
@@ -129,13 +226,52 @@ void gfx_clear(struct gfx_surface *s, uint32_t color)
     for (int y = 0; y < s->h; y++) fill_px(&s->px[y * s->stride], s->w, color & 0xFFFFFF);
 }
 
-void gfx_fill(struct gfx_surface *s, int x, int y, int w, int h, uint32_t color)
+void gfx_fill_real(struct gfx_surface *s, int x, int y, int w, int h, uint32_t color)
 {
     int x0 = imax(x, s->cx0), y0 = imax(y, s->cy0), x1 = imin(x + w, s->cx1), y1 = imin(y + h, s->cy1);
     unsigned a = color >> 24;
     if (x1 <= x0 || y1 <= y0 || !a) return;
     COUNT(s, x1 - x0, y1 - y0);
     for (int j = y0; j < y1; j++) span(&s->px[j * s->stride + x0], x1 - x0, color);
+}
+
+void gfx_image_real(struct gfx_surface *s, int x, int y, int w, int h, const uint32_t *argb)
+{
+    int x0 = imax(x, s->cx0), y0 = imax(y, s->cy0), x1 = imin(x + w, s->cx1), y1 = imin(y + h, s->cy1);
+    if (x1 <= x0 || y1 <= y0) return;
+    COUNT(s, x1 - x0, y1 - y0);
+    for (int j = y0; j < y1; j++) {
+        uint32_t *d = &s->px[j * s->stride + x0];
+        const uint32_t *c = &argb[(j - y) * w + (x0 - x)];
+        int i = 0;
+#ifdef C3_USER
+        i = gfx_simd_image(d, c, x1 - x0);
+#endif
+        for (; i < x1 - x0; i++) d[i] = mix(d[i], c[i], c[i] >> 24);
+    }
+}
+
+void gfx_fill(struct gfx_surface *s, int x, int y, int w, int h, uint32_t color)
+{
+    if (scaled(s)) {
+        if (w <= 0 || h <= 0) return;
+        side(s, x, w, &x, &w); side(s, y, h, &y, &h);
+    }
+    gfx_fill_real(s, x, y, w, h, color);
+}
+
+void gfx_cells(struct gfx_surface *s, int x, int y, int w, int h, uint32_t color)
+{
+    if (scaled(s)) { edges(s, x, w, &x, &w); edges(s, y, h, &y, &h); }
+    gfx_fill_real(s, x, y, w, h, color);
+}
+
+void gfx_mask_real(struct gfx_surface *s, int x, int y, int w, int h, const uint8_t *coverage, uint32_t color)
+{
+    int x0 = imax(x, s->cx0), x1 = imin(x + w, s->cx1);
+    if (x1 <= x0) return;
+    for (int j = imax(y, s->cy0); j < imin(y + h, s->cy1); j++)
+        cover(&s->px[j * s->stride + x0], &coverage[(j - y) * w + (x0 - x)], x1 - x0, color);
 }
 
 static uint32_t isqrt(uint32_t v)
@@ -201,17 +337,33 @@ static void rrect_cov(struct gfx_surface *s, int x, int y, int w, int h, int r, 
     }
 }
 
-void gfx_rrect(struct gfx_surface *s, int x, int y, int w, int h, int r, uint32_t color)
+static void rrect_real(struct gfx_surface *s, int x, int y, int w, int h, int r, uint32_t color)
 {
     if (w <= 0 || h <= 0 || !(color >> 24)) return;
-    if (r <= 0) { gfx_fill(s, x, y, w, h, color); return; }
+    if (r <= 0) { gfx_fill_real(s, x, y, w, h, color); return; }
     /* middle band: no corner math */
     rrect_cov(s, x, y, w, h, r, color, x, y, x + w, y + h);
 }
 
+void gfx_rrect(struct gfx_surface *s, int x, int y, int w, int h, int r, uint32_t color)
+{
+    if (scaled(s)) {
+        if (w <= 0 || h <= 0) return;
+        side(s, x, w, &x, &w); side(s, y, h, &y, &h);
+        r = gfx_px(r, s->scale);
+    }
+    rrect_real(s, x, y, w, h, r, color);
+}
+
 void gfx_rrect_border(struct gfx_surface *s, int x, int y, int w, int h, int r, int t, uint32_t color)
 {
-    if (w <= 2 * t || h <= 2 * t) { gfx_rrect(s, x, y, w, h, r, color); return; }
+    if (scaled(s)) {
+        if (w <= 0 || h <= 0) return;
+        side(s, x, w, &x, &w); side(s, y, h, &y, &h);
+        r = gfx_px(r, s->scale);
+        if (t > 0) t = gfx_line_px(t, s->scale);
+    }
+    if (w <= 2 * t || h <= 2 * t) { rrect_real(s, x, y, w, h, r, color); return; }
     /* Draw the ring as: outer shape minus inner shape. Done per pixel: coverage = outer - inner. */
     int ri = r > t ? r - t : 0;
     int ro = r;
@@ -270,6 +422,12 @@ void gfx_shadow(struct gfx_surface *s, int x, int y, int w, int h, int r, int bl
 {
     if (blur < 1 || w <= 0 || h <= 0) return;
     y += dy;
+    if (scaled(s)) {
+        edges(s, x, w, &x, &w); edges(s, y, h, &y, &h);
+        r = gfx_px(r, s->scale);
+        blur = gfx_line_px(blur, s->scale);
+        if (w <= 0 || h <= 0) return;
+    }
     int x0 = imax(x - blur, s->cx0), y0 = imax(y - blur, s->cy0);
     int x1 = imin(x + w + blur, s->cx1), y1 = imin(y + h + blur, s->cy1);
     if (x1 <= x0 || y1 <= y0) return;
@@ -325,17 +483,23 @@ void gfx_shadow(struct gfx_surface *s, int x, int y, int w, int h, int r, int bl
 
 void gfx_gradient_v(struct gfx_surface *s, int x, int y, int w, int h, uint32_t c0, uint32_t c1)
 {
+    if (scaled(s)) { edges(s, x, w, &x, &w); edges(s, y, h, &y, &h); }
     if (h <= 0) return;
     for (int j = 0; j < h; j++) {
         unsigned t = h > 1 ? (unsigned)(j * 255 / (h - 1)) : 0;
         uint32_t c = mix(c0 & 0xFFFFFF, c1, t) | 0xFF000000u;
-        gfx_fill(s, x, y + j, w, 1, (c & 0xFFFFFF) | (((c0 >> 24) * (255 - t) + (c1 >> 24) * t) / 255) << 24);
+        gfx_fill_real(s, x, y + j, w, 1, (c & 0xFFFFFF) | (((c0 >> 24) * (255 - t) + (c1 >> 24) * t) / 255) << 24);
     }
 }
 
 /* A line of the given thickness with round caps, anti-aliased (distance to the segment) */
 void gfx_line(struct gfx_surface *s, int x0, int y0, int x1, int y1, int t, uint32_t color)
 {
+    if (scaled(s)) {
+        x0 = gfx_px(x0, s->scale); y0 = gfx_px(y0, s->scale);
+        x1 = gfx_px(x1, s->scale); y1 = gfx_px(y1, s->scale);
+        t = gfx_line_px(t, s->scale);
+    }
     int pad = t / 2 + 2;
     int ax = imax(imin(x0, x1) - pad, s->cx0), ay = imax(imin(y0, y1) - pad, s->cy0);
     int bx = imin(imax(x0, x1) + pad + 1, s->cx1), by = imin(imax(y0, y1) + pad + 1, s->cy1);
@@ -360,6 +524,7 @@ void gfx_line(struct gfx_surface *s, int x0, int y0, int x1, int y1, int t, uint
 void gfx_blit(struct gfx_surface *d, int dx, int dy, const struct gfx_surface *s, int sx, int sy, int w, int h)
 {
     if (d == fhole_surf) fhole_surf = NULL;
+    if (scaled(d)) { dx = gfx_px(dx, d->scale); dy = gfx_px(dy, d->scale); }
     if (sx < 0) { dx -= sx; w += sx; sx = 0; }
     if (sy < 0) { dy -= sy; h += sy; sy = 0; }
     if (sx + w > s->w) w = s->w - sx;
@@ -407,18 +572,37 @@ static const struct gfx_glyph *face_glyph(const struct gfx_font *f, uint32_t cp)
     return NULL;
 }
 
+/* The glyph of cp in face 'font' of one set of faces (one interface size) */
+static const struct gfx_glyph *set_glyph(const struct gfx_font *set, int font, uint32_t cp, const uint8_t **bits)
+{
+    const struct gfx_font *f = &set[font];
+    const struct gfx_glyph *g = face_glyph(f, cp);
+    if (!g && font == GFX_BOLD) {                       /* line and block characters have one weight: the body face's */
+        f = &set[GFX_BODY];
+        g = face_glyph(f, cp);
+    }
+    if (!g) { f = &set[font]; g = face_glyph(f, '?'); }
+    if (bits) *bits = g ? f->bits + g->off : NULL;
+    return g;
+}
+
 const struct gfx_glyph *gfx_glyph_find(int font, uint32_t cp, const uint8_t **bits)
 {
     if (font < 0 || font >= GFX_FONT_COUNT) font = GFX_BODY;
-    const struct gfx_font *f = &gfx_fonts[font];
-    const struct gfx_glyph *g = face_glyph(f, cp);
-    if (!g && font == GFX_BOLD) {                       /* line and block characters have one weight: the body face's */
-        f = &gfx_fonts[GFX_BODY];
-        g = face_glyph(f, cp);
-    }
-    if (!g) { f = &gfx_fonts[font]; g = face_glyph(f, '?'); }
-    if (bits) *bits = g ? f->bits + g->off : NULL;
-    return g;
+    return set_glyph(gfx_fonts, font, cp, bits);
+}
+
+static const volatile uint32_t none_failed;
+const volatile uint32_t *gfx_atlas_failed = &none_failed;
+
+/* The faces that hold the glyph pictures of a surface. A size that is not there (empty) or could not be
+ * unpacked is drawn with the glyphs of 100 %. */
+static const struct gfx_font *glyph_set(const struct gfx_surface *s)
+{
+    if (!scaled(s)) return gfx_fonts;
+    int k = s->scale == 90 ? 0 : s->scale == 125 ? 1 : 2;
+    bool there = __atomic_load_n(&gfx_fonts_scaled[k][0].count, __ATOMIC_ACQUIRE) && !(*gfx_atlas_failed >> k & 1);
+    return there ? gfx_fonts_scaled[k] : gfx_fonts;
 }
 
 int gfx_font_height(int font) { return gfx_fonts[font].ascent + gfx_fonts[font].descent + 2; }
@@ -448,29 +632,43 @@ int gfx_text_n(struct gfx_surface *s, int font, int x, int y, const char *str, i
 #ifdef C3OS_TEST
     test_text_hook(s, font, x, y, str, n);
 #endif
-    const struct gfx_font *f = &gfx_fonts[font];
+    if (font < 0 || font >= GFX_FONT_COUNT) font = GFX_BODY;
+    const struct gfx_font *f = &gfx_fonts[font], *set = glyph_set(s);
     const char *end = str + n;
-    int pen = x;
+    int pen = x;                                        /* logical: the layout is that of 100 % */
     int base = y + 1 + f->ascent;
+    int cell_y = y, cell_h = gfx_font_height(font);
+    bool big = scaled(s);
+    if (big) {
+        base = gfx_px(base, s->scale);
+        edges(s, y, cell_h, &cell_y, &cell_h);
+    }
     unsigned ca = color >> 24;
     for (; str < end && *str; pen += f->advance) {
         uint32_t cp;
         str += gfx_utf8_next(str, end, &cp);
         const uint8_t *bm;
-        const struct gfx_glyph *g = gfx_glyph_find(font, cp, &bm);
+        const struct gfx_glyph *g = set_glyph(set, font, cp, &bm);
         if (!g) continue;
-        int gx = pen + g->x, gy = base + g->y;
-        if (g->w && g->h && gx < s->cx1 && gx + g->w > s->cx0 && gy < s->cy1 && gy + g->h > s->cy0) {
+        int left = pen, cell_w = 0;
+        if (big) edges(s, pen, f->advance, &left, &cell_w);     /* the real cell of this logical cell */
+        int gx = left + g->x, gy = base + g->y;
+        int x0 = s->cx0, y0 = s->cy0, x1 = s->cx1, y1 = s->cy1;
+        if (big && set != gfx_fonts && cp - 0x2500 < 0xA0) {
+            /* line and block characters are stored from the top left of the widest cell and cut to this one,
+             * so that neighbouring cells join */
+            gy = cell_y + g->y;
+            x0 = imax(x0, left); x1 = imin(x1, left + cell_w);
+            y0 = imax(y0, cell_y); y1 = imin(y1, cell_y + cell_h);
+        }
+        if (g->w && g->h && gx < x1 && gx + g->w > x0 && gy < y1 && gy + g->h > y0) {
             COUNT(s, g->w, g->h);
-            for (int j = 0; j < g->h; j++) {
-                int py = gy + j;
-                if (py < s->cy0 || py >= s->cy1) continue;
-                for (int i = 0; i < g->w; i++) {
-                    int pxx = gx + i;
-                    if (pxx < s->cx0 || pxx >= s->cx1) continue;
-                    unsigned cov = bm[j * g->w + i];
-                    if (cov) put(s, pxx, py, color, ca == 255 ? cov : cov * ca / 255);
-                }
+            int i0 = imax(x0 - gx, 0), i1 = imin(x1 - gx, g->w);
+            for (int j = imax(y0 - gy, 0); j < imin(y1 - gy, g->h); j++) {
+                uint32_t *row = &s->px[(gy + j) * s->stride + gx];
+                const uint8_t *cov = &bm[j * g->w];
+                if (ca == 255) cover(row + i0, cov + i0, i1 - i0, color);
+                else for (int i = i0; i < i1; i++) if (cov[i]) put_px(row + i, color, cov[i] * ca / 255);
             }
         }
     }

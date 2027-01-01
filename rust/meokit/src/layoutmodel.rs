@@ -44,6 +44,15 @@ pub fn flex_share(len: i32, gap: i32, flex: i32, fixed: i32) -> Option<i32> {
     (flex > 0).then(|| (len - fixed - (flex - 1) * gap) / flex)
 }
 
+/// What a one-line text field `w` wide shows of its text: the width it draws in, between `pad` pixels at each
+/// side with `end_inset` more kept free at the right, and the scroll that keeps the caret in it. `text_w` is the
+/// width of the whole text, `caret` of the text left of the caret, `scroll` the one of the frame before.
+pub fn field_view(w: i32, pad: i32, end_inset: i32, text_w: i32, caret: i32, scroll: i32) -> (i32, i32) {
+    let inner = (w - 2 * pad - end_inset).max(0);
+    let scroll = if text_w <= inner { 0 } else { scroll.max(caret - inner + 2).min(caret) };
+    (inner, scroll)
+}
+
 /// Break `text` into lines of at most `cols` characters: at spaces, and inside a word only when the word
 /// alone is longer than a line. A line break in the text is kept. An empty text has no line.
 pub fn wrap(text: &str, cols: usize) -> Vec<&str> {
@@ -77,6 +86,19 @@ pub fn columns_of(len: i32, min: i32, gap: i32) -> usize {
 mod tests {
     use super::*;
     use Size::{Fr, Px};
+
+    #[test]
+    fn an_end_inset_keeps_the_caret_of_a_long_text_left_of_it() {
+        let (w, pad, inset) = (200, 9, 18);
+        let (inner, scroll) = field_view(w, pad, inset, 500, 500, 0);
+        assert!(pad + 500 - scroll < w - pad - inset);
+        assert_eq!(inner, w - 2 * pad - inset);
+        // Home shows the start again, and a text that fits is never scrolled
+        assert_eq!(field_view(w, pad, inset, 500, 0, scroll).1, 0);
+        assert_eq!(field_view(w, pad, inset, 100, 100, scroll).1, 0);
+        // without an inset the text has the whole width between the paddings
+        assert_eq!(field_view(w, pad, 0, 500, 500, 0), (182, 320));
+    }
 
     #[test]
     fn shares_split_what_is_left() {

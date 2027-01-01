@@ -101,7 +101,9 @@ impl Ui {
         self.cy = view.y - offset;
         self.x1 = self.cx + view.w;
         self.x0 = self.cx;
-        self.reserve = (self.h - self.pad_b - (view.y + view.h)).max(0);
+        // `height_available` and `FILL` inside give the room left in the view as if it were not scrolled, so a
+        // widget that fills the view keeps its size while the content scrolls
+        self.reserve = (self.h - self.pad_b - (view.y + view.h)).max(0) + offset;
         let saved = self.clip_enter(&view);
         let focus_before = self.focus_rect.take();
         f(self);

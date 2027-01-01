@@ -2,6 +2,10 @@
 """Render the 12 px line icons of the design into coverage masks for the display server.
 
   tools/design/genicons.py [--chrome PATH] > gui/icons12.c
+  tools/design/genicons.py [--chrome PATH] --scaled > gui/gfx_icondata_scaled.inc
+
+The second form renders the same icons from the same shapes at the sizes they have at 90, 125 and 150 % of the
+interface size (docs/ui-scale.md), packed (tools/atlaspack.py); gui/atlas_data.c includes it. Run both after changing an icon: the two files list the icons in one order.
 
 The icons are the ones of the design boards: SVG shapes on a 12 x 12 grid, drawn with a 1.4 px stroke (the
 logo is filled; its shape is logo.py). Each is rendered once by headless Chrome, the renderer that also makes the reference
@@ -17,7 +21,9 @@ generated file with it. Needs Google Chrome or Chromium, and Pillow.
 import os, subprocess, sys, tempfile
 from PIL import Image
 
-import logo
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atlaspack  # noqa: E402
+import logo  # noqa: E402
 
 SIZE = 12
 SMALL = 10
@@ -25,17 +31,32 @@ BAR_LOGO = 20                                               # the logo cell of t
 # shown in icon buttons and 16 px tiles, at SMALL px
 SMALL_ICONS = ("gear", "power", "back", "lock", "out", "logo", "files", "edit", "key", "apps", "up", "fwd", "net", "bell", "chart", "quick", "list", "grid", "pic", "zip", "note",
                "plus", "bin", "close", "dots", "sticky", "newfolder", "warn", "play", "pause", "sub",
-               "disc", "person", "heart", "clock", "bars", "prev", "next", "shuffle", "repeat", "queue", "vol", "repeat1", "mute",
+               "box", "disc", "person", "heart", "clock", "bars", "prev", "next", "shuffle", "repeat", "queue", "share", "vol", "repeat1", "mute", "spk2", "speakers", "headphones", "screen",
+               # Bluetooth: the devices' tiles, System Settings' tile
+               "mouse", "keyboard", "phone", "bt",
                 # the picture viewer and editor
-                "zin", "zout", "fit", "rotl", "rotr", "fliph", "flipv", "undo", "redo", "pen", "line", "arrow", "rect", "oval", "text", "blur", "link", "full", "unfull", "down", "wall", "info", "smile", "attach", "reply", "ticks", "belloff")
+                "zin", "zout", "fit", "rotl", "rotr", "fliph", "flipv", "undo", "redo", "pen", "line", "arrow", "rect", "oval", "text", "blur", "link", "full", "unfull", "down", "wall", "leader", "pdf", "fitw", "term", "info", "smile", "attach", "reply", "ticks", "belloff",
+                # the networks of Wi-Fi
+                "wifi", "wifi2", "wifi1", "wifidot")
 # File icons: what stands for a file or folder on the desktop and in the views of Files, in the sizes those use.
 # The design draws them with a thinner line, so that the large forms do not look heavy.
 FILE_SIZES = (20, 28, 36)
 FILE_STROKE = "0.9"
 FILE_ICONS = ("files", "edit", "key", "note", "zip", "pic", "bin", "grid")
+# Large, thin icons over the one line of an empty view (Camera: no camera, in use)
+STATE_ICONS = ("camera", "camoff")
+STATE_STROKE = "0.7"
 CHROMES = ("google-chrome", "chromium", "chromium-browser",
            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+# The cone and the waves of the speakers
+SPEAKER = '<path d="M1 4h1.2L5.5 1v10L2.2 8H1z" fill="currentColor" stroke="none"/>'
+WAVE_1 = "M7.3 4.3a2.4 2.4 0 0 1 0 3.4"
+WAVE_2 = "M9 2.6a4.8 4.8 0 0 1 0 6.8"
+# Wi-Fi: a dot and three arcs around it, the arcs drawn as many as the signal is strong
+WIFI_DOT = '<circle cx="6" cy="9.6" r="1.2" fill="currentColor" stroke="none"/>'
+WIFI_ARC = ("M4.02 7.62a2.8 2.8 0 0 1 3.96 0", "M2.39 5.99a5.1 5.1 0 0 1 7.22 0", "M0.77 4.37a7.4 7.4 0 0 1 10.46 0")
 # name: the content of an <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4">
+BT_RUNE = '<path d="M3.5 4.6l5 3.6-2.4 2.4V1.6l2.4 2.4-5 3.6" stroke-width="1.1"/>'
 ICONS = {
     "logo": f'<path fill="currentColor" stroke="none" fill-rule="evenodd" d="{logo.PATH}"/>',
     "files": '<path d="M1.5 3h3l1 1.5h5v5.5h-9z"/>',
@@ -81,6 +102,7 @@ ICONS = {
     "heart": '<path d="M6 10C2 7 1.500 5.500 1.800 4a2.200 2.200 0 0 1 4.200-.5A2.200 2.200 0 0 1 10.200 4c.3 1.500-.2 3-4.200 6z"/>',
     "shuffle": '<path d="M1.500 3.500H3l5 5h2.500M1.500 8.500H3l1.300-1.300M6.700 4.800L8 3.500h2.500M9 2l1.500 1.500L9 5M9 7l1.500 1.500L9 10"/>',
     "repeat": '<path d="M2 6V3.500h8M8.500 2L10 3.500 8.500 5M10 6v2.500H2M3.500 7L2 8.500 3.500 10"/>',
+    "share": '<circle cx="3" cy="6" r="1.6"/><circle cx="9" cy="2.8" r="1.6"/><circle cx="9" cy="9.2" r="1.6"/><path d="M4.4 5.3L7.6 3.5M4.4 6.7l3.2 1.8"/>',
     "queue": '<path d="M1.500 3h9M1.500 6h5M1.500 9h5M8.500 6v4l2.500-2z"/>',
     "plus": '<path d="M6 2v8M2 6h8"/>',
     "clock": '<circle cx="6" cy="6" r="4.500"/><path d="M6 3.500V6l2 1.200"/>',
@@ -109,7 +131,13 @@ ICONS = {
     "text": '<path d="M2.500 3.500V2h7v1.500M6 2v8M4.500 10h3"/>',
     "blur": '<path d="M2 2h2.700v2.700H2zM7.300 2H10v2.700H7.300zM4.700 4.700h2.600v2.600H4.700zM2 7.300h2.700V10H2zM7.300 7.300H10V10H7.300z" fill="currentColor" stroke="none"/>',
     "link": '<path d="M5 3.500H3.500a2.500 2.500 0 0 0 0 5H5M7 3.500h1.500a2.500 2.500 0 0 1 0 5H7M4 6h4"/>',
+    "leader": '<g fill="currentColor" stroke="none"><ellipse cx="2.1" cy="5.6" rx="1.15" ry="1.45"/><ellipse cx="4.6" cy="2.9" rx="1.2" ry="1.6"/><ellipse cx="7.4" cy="2.9" rx="1.2" ry="1.6"/><ellipse cx="9.9" cy="5.6" rx="1.15" ry="1.45"/><path d="M6 5.9c1.7 0 3.4 2 3.4 3.5 0 1-.8 1.5-1.7 1.5-.7 0-1.1-.3-1.7-.3s-1 .3-1.7.3c-.9 0-1.7-.5-1.7-1.5C2.6 7.9 4.3 5.9 6 5.9z"/></g>',
+    "pdf": '<path d="M2.5 1.5h4.500l2.500 2.500v6.500h-7zM6.500 1.500v3h3"/><path d="M4 7h4v2H4z" fill="currentColor"/>',
+    "fitw": '<path d="M1.5 2v8M10.5 2v8M3.5 6h5M5 4.5L3.5 6 5 7.5M7 4.5L8.5 6 7 7.5"/>',
     "down": '<path d="M3 4.500L6 7.500 9 4.500"/>',
+    "eject": '<path d="M2.500 6.500L6 2.500l3.500 4zM2.500 9.500h7"/>',
+    "camera": '<path d="M1.500 3.700h2l1-1.700h3l1 1.700h2v6.300h-9z"/><circle cx="6" cy="6.700" r="1.500"/>',
+    "camoff": '<path d="M3.800 3.200l.8-1.200h2.800l1 1.500h2.100v5.800M8.800 9.800h-7.300v-6.300h.8M1.300 1.300l9.400 9.400"/><path d="M4.700 5.300a1.900 1.900 0 0 0 2.600 2.700"/>',
     "pin": '<path d="M4 1.5h4M4.8 1.5v4L3 7.8h6L7.2 5.5v-4M6 7.8v3"/>',
     "dots": '<path d="M2.5 6h.1M6 6h.1M9.5 6h.1" stroke-linecap="round" stroke-width="2"/>',
     "sticky": '<path d="M2 2h8v5.5L7.5 10H2z"/><path d="M7.5 10V7.5H10"/>',
@@ -122,9 +150,39 @@ ICONS = {
     "cam": '<path d="M1.500 3.500h6v5h-6z"/><path d="M7.500 5.800L10.500 4v4L7.500 6.200" stroke-linejoin="round"/>',
     "mic": '<path d="M6 2.200v3.300" stroke-width="3" stroke-linecap="round"/>'
            '<path d="M2.700 5.500a3.300 3.300 0 0 0 6.600 0M6 8.800v2" stroke-width="1.200"/>',
+    "window": '<path d="M1.500 2h9v8h-9zM1.500 4.500h9"/>',
+    "check": '<path d="M2.500 6.200L5 8.700 9.500 3.500"/>',
+    # the sound control's speakers: a filled cone with no, one or two waves, or a cross
+    "spk0": SPEAKER,
+    "spk1": SPEAKER + f'<path d="{WAVE_1}" stroke-width="1.2"/>',
+    "spk2": SPEAKER + f'<path d="{WAVE_1}{WAVE_2}" stroke-width="1.2"/>',
+    "spkmute": SPEAKER + '<path d="M7.5 4l3.5 4M11 4l-3.5 4" stroke-width="1.2"/>',
+    # the outputs' tiles, and the mark of the one in use
+    "speakers": '<path d="M2.5 1.5h7v9h-7z"/><circle cx="6" cy="7.3" r="1.5"/>'
+                '<path d="M6 3.6v.1" stroke-linecap="round" stroke-width="1.6"/>',
+    "headphones": '<path d="M1.8 8V6a4.2 4.2 0 0 1 8.4 0v2"/><path d="M2.3 7.2v3M9.7 7.2v3" stroke-width="2.2"/>',
+    "tick": '<path d="M2 6.3l2.7 2.7L10 3.2"/>',
     "screen": '<path d="M1.500 2.200h9v6h-9zM4 10.500h4"/>',
     "nosound": '<path d="M1 4h1.2L7 8.8V11L3.5 8H1zM4.6 3.06L7 1v4.46z" fill="currentColor" stroke="none"/><path d="M1 1l10 10" stroke-width="1.2"/>',
+    # the bar and the networks: the full sign and its weaker forms; the dim parts are the full sign drawn first
+    "wifi": WIFI_DOT + f'<path d="{"".join(WIFI_ARC)}"/>',
+    "wifi2": WIFI_DOT + f'<path d="{"".join(WIFI_ARC[:2])}"/>',
+    "wifi1": WIFI_DOT + f'<path d="{WIFI_ARC[0]}"/>',
+    "wifidot": WIFI_DOT,
+    "wifislash": '<path d="M1.5 1.5l9 9"/>',
+    "cols": '<path d="M1.5 2.5h9v7h-9zM4.5 2.5v7M7.5 2.5v7"/>',
+    # Bluetooth: on, a device connected, and the stroke drawn over "bt" when it is off; the devices' tiles
+    "bt": BT_RUNE,
+    "btdev": BT_RUNE + '<path d="M.9 6h.4M10.7 6h.4" stroke-linecap="round" stroke-width="1.6"/>',
+    "btstrike": '<path d="M2.3 1.3l8.2 9.2" stroke-width="1.2"/>',
+    "keyboard": '<path d="M1 3h10v6H1zM4.5 7h3"/>',
+    "phone": '<path d="M3.3.8h5.4v10.4H3.3zM6 9.2h1.6"/>',
 }
+# Marks that exist at one large size only, drawn over a picture: the play button of Files' preview.
+MARKS = {
+    "playmark": '<path d="M4 2.5v7l5.5-3.5z" fill="currentColor" stroke="none"/>',
+}
+MARK_SIZE = 28
 # Masks drawn by hand, for a shape that the renderer smears at a small size: (name, size) to one string per row.
 # '#' is full coverage, '+' is half, '.' is none. Each one replaces the rendered mask.
 HAND = {
@@ -194,7 +252,7 @@ def find_chrome(arg):
 def render(chrome, names, size, stroke="1.4"):
     """The named icons in one row at `size` px, white on black; returns the picture."""
     svgs = "".join(f'<svg width="{size}" height="{size}" viewBox="0 0 12 12" fill="none" stroke="currentColor" '
-                   f'stroke-width="{stroke}" style="display:block;float:left">{ICONS[n]}</svg>' for n in names)
+                   f'stroke-width="{stroke}" style="display:block;float:left">{(ICONS | MARKS)[n]}</svg>' for n in names)
     w = size * len(names)
     with tempfile.TemporaryDirectory() as tmp:
         page, png = os.path.join(tmp, "icons.html"), os.path.join(tmp, "icons.png")
@@ -222,22 +280,50 @@ def masks(out, rows, chrome, names, size, stroke="1.4"):
     out.append("")
 
 
+# The icons of the table, in its order: (names, size, stroke)
+def groups():
+    out = [(list(ICONS), SIZE, "1.4"), (list(SMALL_ICONS), SMALL, "1.4")]     # ICONS first: icon12_name() counts on it
+    out += [(list(FILE_ICONS), size, FILE_STROKE) for size in FILE_SIZES]
+    out += [(list(STATE_ICONS), 28, STATE_STROKE), (["logo"], BAR_LOGO, "1.4"),     # larger than the others of the bar
+            (["logo"], 28, "1.4"), (list(MARKS), MARK_SIZE, "1.4")]           # the About page's tile
+    return out
+
+
+def scaled(chrome):
+    """The masks at 90, 125 and 150 %, one block, packed. The sizes are rounded as gfx_px() rounds them."""
+    blob = bytearray()
+    for percent in (90, 125, 150):
+        for names, size, stroke in groups():
+            real = (size * percent + 50) // 100
+            row = render(chrome, names, real, stroke)
+            for n in range(len(names)):
+                blob += bytes(row.crop((n * real, 0, (n + 1) * real, real)).getdata())
+    packed_masks(bytes(blob))
+
+
+def packed_masks(blob):
+    print("/* Generated by tools/design/genicons.py --scaled. Do not edit. Included by atlas_data.c.")
+    print(" * The icon masks of 90, 125 and 150 %, packed; the logo among them: see NOTICE.md. */")
+    print("\n".join(atlaspack.c_array("icons_scaled", blob)))
+    print("const struct gfx_packed gfx_packed_icons = { icons_scaled, sizeof(icons_scaled), %d, 0x%08x, {{0}} };"
+          % (len(blob), atlaspack.checksum(blob)))
+
+
 def main():
     a = sys.argv[1:]
     chrome = None
     if "--chrome" in a:
         i = a.index("--chrome"); chrome = a[i + 1]; del a[i:i + 2]
     chrome = find_chrome(chrome)
+    if "--scaled" in a:
+        scaled(chrome)
+        return
     out = ["/* Generated by tools/design/genicons.py from the icons of the design. Do not edit.",
            " * The m10_logo, m12_logo, m20_logo and m28_logo tables are the MeoOS logo: see NOTICE.md. */",
            '#include "icons.h"', ""]
     rows = []
-    masks(out, rows, chrome, list(ICONS), SIZE)                 # first: icon12_name() counts on it
-    masks(out, rows, chrome, list(SMALL_ICONS), SMALL)
-    for size in FILE_SIZES:
-        masks(out, rows, chrome, list(FILE_ICONS), size, FILE_STROKE)
-    masks(out, rows, chrome, ["logo"], BAR_LOGO)                # larger than the other icons of the bar
-    masks(out, rows, chrome, ["logo"], 28)                      # the About page's tile
+    for names, size, stroke in groups():
+        masks(out, rows, chrome, names, size, stroke)
     out += ["/* One table for every size: an icon is a name, its size and size * size bytes of coverage */",
             "static const struct { const char *name; uint8_t size; const uint8_t *mask; } icons[] = {"] + rows + ["};", "",
             f"#define COUNT12 {len(ICONS)}", "",
@@ -252,15 +338,49 @@ def main():
             "        if (icons[i].size == size && same(icons[i].name, name)) return icons[i].mask;",
             "    return 0;",
             "}", "",
+            "/* At another interface size the icon has a mask of its own at the real size, in gfx_icons_scaled: for",
+            " * each of 90, 125 and 150 % the masks of the table above, in its order */",
+            "static const uint8_t *scaled_mask(int size, const char *name, int percent, int *real)",
+            "{",
+            "    const uint8_t *at = *gfx_atlas_failed & GFX_ATLAS_ICONS ? 0",
+            "                      : __atomic_load_n(&gfx_icons_scaled, __ATOMIC_ACQUIRE);",
+            "    static const int PERCENT[GFX_SCALED_COUNT] = { 90, 125, 150 };",
+            "    for (int k = 0; at && k < GFX_SCALED_COUNT; k++)",
+            "        for (unsigned i = 0; i < sizeof(icons) / sizeof(icons[0]); i++) {",
+            "            int n = gfx_px(icons[i].size, PERCENT[k]);",
+            "            if (PERCENT[k] == percent && icons[i].size == size && same(icons[i].name, name)) { *real = n; return at; }",
+            "            at += n * n;",
+            "        }",
+            "    return 0;",
+            "}", "",
             "void icon_draw(struct gfx_surface *s, int size, const char *name, int x, int y, uint32_t color)",
             "{",
             "    const uint8_t *mask = icon_mask(size, name);",
             "    unsigned alpha = color >> 24;",
+            "    if (s->scale && s->scale != 100) {",
+            "        int real;",
+            "        const uint8_t *big = scaled_mask(size, name, s->scale, &real);",
+            "        if (big) {",
+            "            gfx_mask_real(s, gfx_px(x, s->scale), gfx_px(y, s->scale), real, real, big, color);",
+            "            return;",
+            "        }",
+            "    }",
             "    for (int j = 0; mask && j < size; j++)",
             "        for (int i = 0; i < size; i++) {",
             "            unsigned a = mask[j * size + i] * alpha / 255;",
-            "            if (a) gfx_fill(s, x + i, y + j, 1, 1, (uint32_t)a << 24 | (color & 0xFFFFFFu));",
+            "            /* a cell, not a line, for an icon that has no mask at the surface's size */",
+            "            if (a) gfx_cells(s, x + i, y + j, 1, 1, (uint32_t)a << 24 | (color & 0xFFFFFFu));",
             "        }",
+            "}", "",
+            "/* What the masks of the other sizes take, unpacked: the scaled block must be of this very table */",
+            "unsigned icon_scaled_bytes(void)",
+            "{",
+            "    static const int PERCENT[GFX_SCALED_COUNT] = { 90, 125, 150 };",
+            "    unsigned bytes = 0;",
+            "    for (int k = 0; k < GFX_SCALED_COUNT; k++)",
+            "        for (unsigned i = 0; i < sizeof(icons) / sizeof(icons[0]); i++)",
+            "            bytes += (unsigned)(gfx_px(icons[i].size, PERCENT[k]) * gfx_px(icons[i].size, PERCENT[k]));",
+            "    return bytes;",
             "}", "",
             "const char *icon12_name(int i)",
             "{",

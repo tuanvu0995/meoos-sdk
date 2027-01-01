@@ -5,9 +5,9 @@
 use alloc::format;
 use alloc::string::String;
 
-/// The longest part of the target's name that is kept: a file name has 63 bytes, and the dots, a number and
+/// The longest part of the target's name that is kept: a file name has 255 bytes, and the dots, a number and
 /// "part" take the rest.
-const KEEP: usize = 52;
+const KEEP: usize = 244;
 
 /// The temporary name for `name`; `n` counts from 0 while a name is taken.
 pub fn part_name(name: &str, n: u32) -> String {
